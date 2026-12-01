@@ -13,6 +13,7 @@ import { DarajaSandboxCheck } from "@/components/DarajaSandboxCheck";
 import { DarajaProductionCheck } from "@/components/DarajaProductionCheck";
 import { canRunSandboxCheck } from "@/lib/payments/sandbox-check";
 import { ShopDeliveryQuotes } from "@/components/ShopDeliveryQuotes";
+import { CmsHub } from "@/features/cms/CmsHub";
 
 export const Route = createFileRoute("/_authenticated/admin")({
   beforeLoad: async ({ context }) => {
@@ -33,7 +34,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
   component: Admin,
 });
 
-type Tab = "members" | "inquiries" | "newsletter" | "payments" | "shipping" | "farm-prices" | "crypto";
+type Tab = "members" | "inquiries" | "newsletter" | "payments" | "shipping" | "farm-prices" | "crypto" | "cms";
 
 function Admin() {
   const [tab, setTab] = useState<Tab>("members");
@@ -83,12 +84,14 @@ function Admin() {
         {canTestPayments && <Button variant="ghost" className={tab === "shipping" ? "on" : ""} onClick={() => setTab("shipping")}>Delivery quotes</Button>}
         <button className={tab === "farm-prices" ? "on" : ""} onClick={() => setTab("farm-prices")}>Farm prices</button>
         {canTestPayments && <button className={tab === "crypto" ? "on" : ""} onClick={() => setTab("crypto")}>Crypto payments</button>}
+        {canTestPayments && <button className={tab === "cms" ? "on" : ""} onClick={() => setTab("cms")}>Website content</button>}
       </div>
 
       {tab === "payments" && canTestPayments && <><DarajaProductionCheck /><DarajaSandboxCheck /></>}
       {tab === "shipping" && canTestPayments && <ShopDeliveryQuotes />}
       {tab === "farm-prices" && <AdminPriceDashboard />}
       {tab === "crypto" && canTestPayments && <AdminCryptoPayments />}
+      {tab === "cms" && canTestPayments && <CmsHub />}
 
       {tab === "members" && (
         <>

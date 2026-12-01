@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/integrations/supabase/types';
 import { modules, type CmsContent, type CmsRecord } from './schema';
 import type { ShopProduct } from '../shop/products';
+export type CmsShopProduct = Omit<ShopProduct, 'id'> & { id: string; image_url: string; stock_status: string };
 import { detailsSchemas } from './schema';
 
 export function publicContentClient(url: string | undefined, key: string | undefined) {
@@ -34,7 +35,7 @@ export async function readContent(client: SupabaseClient<Database>): Promise<Cms
   }));
   return Object.fromEntries(entries) as CmsContent;
 }
-export async function readShopCatalog(client: SupabaseClient<Database>): Promise<ShopProduct[]> {
+export async function readShopCatalog(client: SupabaseClient<Database>): Promise<CmsShopProduct[]> {
   const result = await client.from('shop_products').select('*').eq('is_active', true).order('display_order');
   if (result.error) throw new Error('The shop is temporarily unavailable. Please try again.');
   const rows = await resolveImages(client, result.data as CmsRecord[]);

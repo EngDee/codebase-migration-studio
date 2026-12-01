@@ -8,6 +8,8 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import ccakLogo from "@/assets/ccak-logo.png.asset.json";
 import { PRODUCTS, kes, type CartItem } from "@/lib/shop/catalog";
 import { CartLink, useShopCart } from "@/components/ShopCart";
+import { getWebsiteContent } from "@/lib/cms/content.functions";
+import type { CmsContent } from "@/lib/cms/schema";
 import { useAccount } from "@/hooks/use-account";
 
 const TITLE = "CCAK — Coffee Champions Association of Kenya";
@@ -152,6 +154,9 @@ const CHERRY_COLORS = ["#2E7D32", "#C9A227", "#8B4513"];
 function Index() {
   const { data: account } = useAccount();
   const [scrolled, setScrolled] = useState(false);
+  const [cms, setCms] = useState<CmsContent | null>(null);
+  const fetchCms = useServerFn(getWebsiteContent);
+  useEffect(() => { fetchCms().then(setCms).catch(() => setCms(null)); }, [fetchCms]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [modal, setModal] = useState<ModalKind | null>(null);
   const [formStatus, setFormStatus] = useState("");
@@ -215,10 +220,15 @@ function Index() {
   };
 
   const copy = MODAL_COPY[modal ?? "partner"];
+  const now = Date.now();
+  const notices = (cms?.site_notices ?? []).filter((n) => n.is_active && (!n.starts_at || Date.parse(n.starts_at) <= now) && (!n.expires_at || Date.parse(n.expires_at) > now));
+  const settings = cms?.site_settings.find((r) => r.is_active);
+  const contact = (key: string, fallback: string) => { const v = settings?.details[key]; return typeof v === "string" && v.trim() ? v : fallback; };
 
   return (
     <>
       <a className="skip-link" href="#main">Skip to main content</a>
+      {notices.map((n) => <div key={n.id} className={`site-notice site-notice-${String(n.details["priority"] ?? "info")}`} role="status"><strong>{n.title}</strong> <span>{String(n.details["message"] ?? "")}</span>{typeof n.details["action_url"] === "string" && n.details["action_url"] && <> <a href={n.details["action_url"]}>{String(n.details["action_label"] || "Learn more")}</a></>}</div>)}
 
       <header id="siteHeader" className={scrolled ? "scrolled" : ""}>
         <div className="wrap">
@@ -451,7 +461,7 @@ function Index() {
             <nav aria-label="Organization"><h2>Organization</h2><ul><li><a href="#about">Our story</a></li><li><a href="#">Leadership</a></li><li><a href="#">Governance</a></li><li><a href="#">Constitution</a></li></ul></nav>
             <nav aria-label="Get involved"><h2>Get involved</h2><ul><li><Link to="/auth" search={{ mode: "signup" }}>Membership</Link></li><li><Button variant="link" onClick={open("partner")}>Partner with us</Button></li><li><a href="#">Careers</a></li><li><a href="#">Volunteer</a></li></ul></nav>
             <nav aria-label="Resources"><h2>Resources</h2><ul><li><a href="#">Coffee library</a></li><li><a href="#news">News</a></li><li><a href="#">Events</a></li><li><a href="#academy">Training</a></li></ul></nav>
-            <div><h2>Contact</h2><ul><li>Nairobi, Kenya</li><li><a href="tel:+254703424972">+254 703 424 972</a></li><li><a href="mailto:coffeechampionsassociation@gmail.com">coffeechampionsassociation@gmail.com</a></li></ul></div>
+            <div><h2>Contact</h2><ul><li>{contact("office_address", "Nairobi, Kenya")}</li><li><a href={`tel:${contact("primary_phone", "+254703424972").replace(/\s/g, "")}`}>{contact("primary_phone", "+254 703 424 972")}</a></li><li><a href={`mailto:${contact("support_email", "coffeechampionsassociation@gmail.com")}`}>{contact("support_email", "coffeechampionsassociation@gmail.com")}</a></li></ul></div>
           </div>
           <div className="footer-bottom">
             <span>© 2026 Coffee Champions Association of Kenya. All rights reserved.</span>

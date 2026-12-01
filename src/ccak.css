@@ -782,3 +782,37 @@ footer li a:hover{color:var(--gold-soft);}
 .crypto-wallet > div{flex:1;min-width:200px;display:grid;gap:8px;}
 .crypto-address{word-break:break-all;background:var(--cream);padding:8px;border-radius:6px;font-size:13px;}
 .crypto-warning{color:#8a5a00;font-size:14px;}
+
+/* Website content editor (admin) */
+.cms-hub{display:grid;gap:1rem;padding:1.25rem;background:var(--white);border-radius:16px;border:1px solid rgba(78,52,46,.12)}
+.cms-heading,.cms-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem}
+.cms-heading h2{font-family:Montserrat,sans-serif;color:var(--coffee);font-size:1.5rem}
+.cms-toolbar h3{flex:1;min-width:0;color:var(--coffee-deep);font-weight:700}
+.cms-sections{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:.5rem}
+.cms-sections button{justify-content:flex-start;gap:.5rem;height:auto;padding:.7rem .8rem}
+.cms-sections small{margin-left:auto;opacity:.7}
+.cms-selected{background:var(--forest)!important;color:var(--white)!important}
+.cms-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem}
+.cms-search label{display:flex;align-items:center;gap:.5rem;border:1px solid rgba(78,52,46,.2);border-radius:10px;padding:0 .75rem}
+.cms-search input{flex:1;min-width:0;padding:.6rem 0;background:transparent;outline:none}
+.cms-search select,.cms-editor input,.cms-editor select,.cms-editor textarea{border:1px solid rgba(78,52,46,.2);border-radius:10px;padding:.55rem .7rem;background:var(--white);width:100%}
+.cms-list{display:grid;gap:.5rem}
+.cms-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.75rem;align-items:center;padding:.8rem;border:1px solid rgba(78,52,46,.12);border-radius:12px;background:var(--cream)}
+.cms-row-copy{min-width:0}.cms-row-copy *{overflow-wrap:anywhere}
+.cms-actions{display:flex;gap:.25rem;flex-shrink:0}
+.cms-empty{padding:2rem;text-align:center;color:var(--charcoal);opacity:.75}
+.cms-success{color:var(--forest-deep);background:rgba(46,125,50,.1);padding:.6rem .8rem;border-radius:10px}
+.cms-error{color:#9b1c1c;background:rgba(155,28,28,.08);padding:.6rem .8rem;border-radius:10px}
+.cms-dialog{max-height:90vh;overflow-y:auto}
+.cms-editor{display:grid;gap:.85rem}
+.cms-editor-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.75rem}
+.cms-field-label{display:grid;gap:.3rem;font-weight:600;color:var(--coffee-deep)}
+.cms-switch{display:flex;align-items:center;gap:.6rem}
+.cms-upload{display:flex;align-items:center;gap:.5rem;border:2px dashed rgba(78,52,46,.25);border-radius:12px;padding:1rem;cursor:pointer}
+.cms-image-preview{max-height:160px;border-radius:10px;object-fit:cover}
+.cms-sticky-save{position:sticky;bottom:0;background:var(--white);padding-top:.5rem;display:flex;justify-content:flex-end;gap:.5rem}
+/* Public website notices */
+.site-notice{position:relative;z-index:60;padding:.6rem 1rem;text-align:center;font-size:.92rem;background:var(--forest);color:var(--white)}
+.site-notice a{color:var(--gold-soft);text-decoration:underline}
+.site-notice-warning{background:var(--gold);color:var(--coffee-deep)}.site-notice-warning a{color:var(--coffee)}
+.site-notice-urgent{background:var(--clay)}

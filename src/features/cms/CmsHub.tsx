@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/compone
 import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
 import { getAdminContent, saveWebsiteContent, deleteWebsiteContent } from '@/lib/cms/content.functions';
-import { modules, type CmsModule, type CmsRecord, type CmsContent, stringDetail } from '@/lib/cms/schema';
+import { modules, type CmsModule, type CmsRecord, type CmsContent, type CmsValue, stringDetail } from '@/lib/cms/schema';
 
 interface Field { key: string; label: string; type?: 'textarea' | 'number' | 'email' | 'boolean' | 'image' | 'document'; options?: string[]; required?: boolean }
 const sections = {
@@ -20,9 +20,9 @@ const sections = {
  site_settings: { label: 'Contacts & website', singular: 'website settings', icon: Settings, fields: [{key:'primary_phone',label:'Primary phone'},{key:'secondary_phone',label:'Secondary phone'},{key:'whatsapp_number',label:'WhatsApp number'},{key:'support_email',label:'Contact email',type:'email'},{key:'office_address',label:'Office address'},{key:'postal_box',label:'Postal address'},{key:'facebook',label:'Facebook address'},{key:'instagram',label:'Instagram address'},{key:'x',label:'X address'},{key:'tiktok',label:'TikTok address'},{key:'linkedin',label:'LinkedIn address'},{key:'youtube',label:'YouTube address'},{key:'hero_headline',label:'Homepage headline',type:'textarea'},{key:'hero_subheadline',label:'Homepage introduction',type:'textarea'},{key:'hero_image_url',label:'Homepage background photo',type:'image'},{key:'mission',label:'Our mission',type:'textarea'},{key:'vision',label:'Our vision',type:'textarea'}] },
 } satisfies Record<CmsModule, {label:string;singular:string;icon:typeof Settings;fields:Field[]}>;
 const readable = (value:string) => value.replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
-function defaults(module:CmsModule): Record<string,unknown> {
+function defaults(module:CmsModule): Record<string,CmsValue> {
  const fields:Field[] = sections[module].fields;
- const details:Record<string,unknown> = {};
+ const details:Record<string,CmsValue> = {};
  for (const field of fields) details[field.key] = field.type==='boolean' ? ['is_physical','is_homepage_featured'].includes(field.key) : field.type==='number' ? null : field.options?.[0] ?? '';
  return details;
 }
@@ -56,7 +56,7 @@ export const CmsHub = forwardRef<HTMLDivElement,CmsHubProps>(function CmsHub({cl
 interface ContentEditorProps { module:CmsModule;record:CmsRecord;busy:boolean;error:string;onSave:(record:CmsRecord)=>Promise<void> }
 function ContentEditor({module,record,busy,error,onSave}:ContentEditorProps) {
  const [draft,setDraft]=useState(record);const [uploading,setUploading]=useState(false);const [uploadError,setUploadError]=useState('');
- const detail=(key:string,value:unknown)=>setDraft(d=>({...d,details:{...d.details,[key]:value}}));
+ const detail=(key:string,value:CmsValue)=>setDraft(d=>({...d,details:{...d.details,[key]:value}}));
  const fields:Field[]=sections[module].fields;
  const upload=async(file:File|undefined,field:Field)=>{if(!file)return;setUploadError('');const document=field.type==='document';
   if(!(document?file.type==='application/pdf':['image/jpeg','image/png','image/webp'].includes(file.type))||file.size>(document?20:10)*1024*1024){setUploadError(document?'Choose a PDF smaller than 20 MB.':'Choose a JPG, PNG or WebP smaller than 10 MB.');return;}

@@ -41,3 +41,6 @@
 ## Shared brand assets
 - Keep product unit weights and quantity descriptions in the shared browser-safe product catalog; derive delivery weights from it and copy unit details into server-priced order snapshots so listing and checkout cannot drift.
 - Load bundled variable fonts through relative font-face URLs in the exported brand CSS and retain their licenses under src/assets/fonts; attached consumers must not depend on excluded preview-route head links.
+
+## Website CMS
+- The CMS editor lives in the admin page's "Website content" tab (national admins only, re-checked server-side); public pages read CMS rows client-side and fall back to built-in copy so an empty or failing CMS never blanks the site.
