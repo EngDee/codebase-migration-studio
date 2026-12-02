@@ -1,11 +1,20 @@
 export interface ShopProduct {
-  id: "nyeri-aa" | "kirinyaga-pb" | "ccak-tote" | "export-course";
+  id: string;
   tag: string;
   name: string;
   price: number;
   physical: boolean;
   quantity_description: string;
   unit_weight_grams: number | null;
+}
+
+export interface SaleProduct extends ShopProduct {
+  image_url: string;
+  stock_status: "in_stock" | "low_stock" | "out_of_stock";
+}
+
+export function productWeights(products: readonly ShopProduct[]): Readonly<Record<string, number | null>> {
+  return Object.fromEntries(products.map((product) => [product.id, product.unit_weight_grams === null ? null : product.unit_weight_grams / 1000]));
 }
 
 /** Canonical listing data: unit quantity and delivery weight are required together. */

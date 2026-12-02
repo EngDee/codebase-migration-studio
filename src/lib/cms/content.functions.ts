@@ -3,7 +3,7 @@ import { setResponseHeader } from '@tanstack/react-start/server';
 import { z } from 'zod';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import { publicContentClient, readContent, readShopCatalog, browserStorageUrl } from './content.server';
-import { recordSchema, detailsSchemas, moduleSchema } from './schema';
+import { recordSchema, detailsSchemas, moduleSchema, visibleNow } from './schema';
 
 export const getWebsiteContent = createServerFn({ method: 'GET' }).handler(async () => {
   setResponseHeader('Cache-Control', 'no-store');
@@ -23,6 +23,7 @@ export const saveWebsiteContent = createServerFn({ method: 'POST' }).middleware(
     const record = recordSchema.parse(input);
     const details = detailsSchemas[record.module].parse(record.details);
     const imagePath = record.details['image_path'];
+    if (record.module === "site_gallery" && !record.details["image_url"] && !imagePath) throw new Error("Choose a gallery photo before saving.");
     if (imagePath !== undefined && (typeof imagePath !== 'string' || imagePath.length > 1000 || imagePath.includes('..'))) throw new Error('Invalid image.');
     return { ...record, details: { ...details, ...(typeof imagePath === 'string' ? { image_path: imagePath } : {}) } };
   }).handler(async ({ context, data }) => {
@@ -54,16 +55,17 @@ export const getMemberDocuments = createServerFn({ method: 'POST' }).middleware(
 const documentInput = (input: unknown) => z.object({ id: z.string().min(1).max(100) }).parse(input);
 export const getPublicDocument = createServerFn({ method: 'GET' }).inputValidator(documentInput).handler(async ({ data }) => {
   const client = publicContentClient(process.env['SUPABASE_URL'], process.env['SUPABASE_PUBLISHABLE_KEY']);
-  const record = await client.from('site_documents').select('details').eq('id', data.id).single();
-  if (record.error || !record.data) throw new Error('This document is unavailable.');
+  const record = await client.from('site_documents').select('*').eq('id', data.id).single();
+  if (record.error || !record.data || !visibleNow(record.data)) throw new Error('This document is unavailable.');
   const doc = detailsSchemas.site_documents.parse(record.data.details);
+  if (doc.access_level !== 'public') throw new Error('Sign in to download member documents.');
   const signed = await client.storage.from('website-documents').createSignedUrl(doc.file_path, 60, { download: doc.filename });
   if (signed.error || !signed.data) throw new Error('Download unavailable.');
   return { url: browserStorageUrl(signed.data.signedUrl) };
 });
 export const getMemberDocument = createServerFn({ method: 'POST' }).middleware([requireSupabaseAuth]).inputValidator(documentInput).handler(async ({ context, data }) => {
-  const record = await context.supabase.from('site_documents').select('details').eq('id', data.id).eq('is_active', true).single();
-  if (record.error || !record.data) throw new Error('This document is unavailable.');
+  const record = await context.supabase.from('site_documents').select('*').eq('id', data.id).eq('is_active', true).single();
+  if (record.error || !record.data || !visibleNow(record.data)) throw new Error('This document is unavailable.');
   const doc = detailsSchemas.site_documents.parse(record.data.details);
   const signed = await context.supabase.storage.from('website-documents').createSignedUrl(doc.file_path, 60, { download: doc.filename });
   if (signed.error || !signed.data) throw new Error('Download unavailable.');

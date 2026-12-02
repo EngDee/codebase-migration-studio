@@ -1,9 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/integrations/supabase/types';
 import { modules, type CmsContent, type CmsRecord } from './schema';
-import type { ShopProduct } from '../shop/products';
-export type CmsShopProduct = Omit<ShopProduct, 'id'> & { id: string; image_url: string; stock_status: string };
-import { detailsSchemas } from './schema';
+import type { SaleProduct } from '../shop/products';
+import { readSaleCatalog } from '../shop/catalog.server';
+export type CmsShopProduct = SaleProduct;
 
 export function publicContentClient(url: string | undefined, key: string | undefined) {
   if (!url || !key) throw new Error('Website content is unavailable.');
@@ -36,11 +36,5 @@ export async function readContent(client: SupabaseClient<Database>): Promise<Cms
   return Object.fromEntries(entries) as CmsContent;
 }
 export async function readShopCatalog(client: SupabaseClient<Database>): Promise<CmsShopProduct[]> {
-  const result = await client.from('shop_products').select('*').eq('is_active', true).order('display_order');
-  if (result.error) throw new Error('The shop is temporarily unavailable. Please try again.');
-  const rows = await resolveImages(client, result.data as CmsRecord[]);
-  return rows.map((row) => {
-    const product = detailsSchemas.shop_products.parse(row.details);
-    return { id: row.id, name: row.title, tag: product.tag, price: product.price_kes, physical: product.is_physical, quantity_description: product.quantity_description, unit_weight_grams: product.unit_weight_grams, image_url: product.image_url, stock_status: product.stock_status };
-  });
+  return readSaleCatalog(client);
 }

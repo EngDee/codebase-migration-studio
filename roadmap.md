@@ -1,3 +1,9 @@
+## Current request — CMS storefront and public content
+- [ ] Connect active CMS products to member/guest checkout, trusted pricing, and delivery weights.
+- [ ] Display published leadership, programs, gallery, and public/member document downloads.
+- [ ] Verify existing shop regressions and desktop/mobile flows without creating demonstration records or requesting charges.
+- [ ] Review the website-media security finding without hiding legitimate website photos.
+
 # CCAK backend activation
 
 ## Current request — seven-module website CMS

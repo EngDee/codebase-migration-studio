@@ -5,15 +5,23 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { checkoutSchema, priceCart, requireShopPaymentMode } from "./catalog";
 import { initiateStkPush, normaliseMpesaPhone, requireDarajaConfiguration } from "@/lib/payments/daraja";
 import { automaticDelivery, standardParcelFee, standardShippingSchema } from "./shipping";
+import { readSaleCatalog, shopPublicClient } from "./catalog.server";
+import { productWeights } from "./products";
+
+export const getShopCatalog = createServerFn({ method: "GET" }).handler(async () => {
+  setResponseHeader("Cache-Control", "no-store");
+  return readSaleCatalog(shopPublicClient(process.env["SUPABASE_URL"], process.env["SUPABASE_PUBLISHABLE_KEY"]));
+});
 
 export const createShopOrder = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) => checkoutSchema.parse(data))
   .handler(async ({ data, context }) => {
     const environment = requireShopPaymentMode(process.env["DARAJA_ENV"]);
-    const priced = priceCart(data.items);
+    const products = await readSaleCatalog(context.supabase);
+    const priced = priceCart(data.items, products);
     if (priced.needsShipping && !data.shipping) throw new Error("Delivery address is required.");
-    const delivery = automaticDelivery(priced.items, data.shipping);
+    const delivery = automaticDelivery(priced.items, data.shipping, productWeights(products));
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: previous, error: previousError } = await context.supabase.from("shop_orders").select("id").eq("request_key", data.request_key).maybeSingle();
     if (previousError) throw new Error("Could not check your order. Try again.");

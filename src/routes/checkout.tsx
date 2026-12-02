@@ -5,25 +5,29 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Minus, Plus, Trash2, ShoppingBag, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useShopCart } from "@/components/ShopCart";
-import { PRODUCTS, kes, addressSchema } from "@/lib/shop/catalog";
+import { kes, addressSchema } from "@/lib/shop/catalog";
 import { createShopOrder, getShopOrders, payShopOrder } from "@/lib/shop/shop.functions";
 import { supabase } from "@/integrations/supabase/client";
 import ccakLogo from "@/assets/ccak-logo.png.asset.json";
 import { createGuestOrder } from "@/lib/shop/guest.functions";
 import { automaticDelivery, isKenya } from "@/lib/shop/shipping";
 import { COUNTIES } from "@/lib/members";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { saleCatalogQuery } from "@/lib/shop/catalog-query";
+import { productWeights } from "@/lib/shop/products";
 
 export const Route = createFileRoute("/checkout")({
   head: () => ({ meta: [
     { title: "Harvest checkout — CCAK" }, { name: "description", content: "Your CCAK coffee and merchandise order, county-based Kenyan delivery and M-Pesa payment." },
     { property: "og:title", content: "Harvest checkout — CCAK" }, { property: "og:description", content: "Coffee, merchandise and training from the Coffee Champions Association of Kenya." },
     { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" },
-  ] }), component: Checkout,
+  ] }), loader: ({ context }) => context.queryClient.ensureQueryData(saleCatalogQuery), component: Checkout,
 });
 
 function Checkout() {
   const navigate = useNavigate();
   const cart = useShopCart();
+  const { data: catalog, refetch: refreshCatalog } = useSuspenseQuery(saleCatalogQuery);
   const createOrder = useServerFn(createShopOrder);
   const createGuest = useServerFn(createGuestOrder);
   const fetchOrders = useServerFn(getShopOrders);
@@ -36,10 +40,11 @@ function Checkout() {
   const [requestKey, setRequestKey] = useState("");
   const [country, setCountry] = useState("Kenya");
   const [county, setCounty] = useState("Nairobi");
-  const rows = cart.items.map((item) => ({ ...item, product: PRODUCTS.find((product) => product.id === item.id) })).filter((row) => row.product);
+  const rows = cart.items.map((item) => ({ ...item, product: catalog.products.find((product) => product.id === item.id) })).filter((row) => row.product);
+  const unavailableItems = cart.items.filter((item) => !catalog.products.some((product) => product.id === item.id && product.stock_status !== "out_of_stock"));
   const subtotal = rows.reduce((sum, row) => sum + (row.product?.price ?? 0) * row.quantity, 0);
   const needsShipping = rows.some((row) => row.product?.physical);
-  const delivery = automaticDelivery(rows.map((row) => ({ id: row.id, quantity: row.quantity, physical: row.product?.physical ?? false })), { country, county });
+  const delivery = automaticDelivery(rows.map((row) => ({ id: row.id, quantity: row.quantity, physical: row.product?.physical ?? false })), { country, county }, productWeights(catalog.products));
   const load = async () => { try { setOrders(await fetchOrders()); } catch { setError("Could not load saved orders. Please try again."); } };
   useEffect(() => {
     setRequestKey(crypto.randomUUID());
@@ -47,6 +52,7 @@ function Checkout() {
   }, []);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setError(""); setMessage("");
+    if (catalog.unavailable || unavailableItems.length) { setError("Refresh the shop and remove unavailable items before saving your order."); return; }
     const data = Object.fromEntries(new FormData(event.currentTarget));
     const shipping = needsShipping ? addressSchema.safeParse(data) : null;
     if (shipping && !shipping.success) { setError(shipping.error.issues[0]?.message ?? "Check your delivery address."); return; }
@@ -73,6 +79,8 @@ function Checkout() {
     <main className="portal-main">
       <h1>Harvest checkout</h1>
       {message && <p className="portal-msg" role="status">{message}</p>}{error && <p className="portal-msg" role="alert">{error}</p>}
+      {catalog.unavailable && <div role="alert"><p>Prices could not be loaded. No order can be saved until the shop is available.</p><Button variant="outline" onClick={() => void refreshCatalog()}>Retry shop</Button></div>}
+      {!catalog.unavailable && unavailableItems.length > 0 && <div role="alert"><p>These items are no longer available. Remove them before ordering.</p>{unavailableItems.map((item) => <div className="shop-cart-row" key={item.id}><span>{catalog.products.find((product) => product.id === item.id)?.name ?? item.id}</span><Button variant="outline" onClick={() => cart.quantity(item.id, 0)}><Trash2 />Remove</Button></div>)}</div>}
       {rows.length > 0 ? <div className="shop-checkout-grid">
         <section aria-labelledby="cart-title"><h2 id="cart-title">Your cart</h2>{rows.map((row) => <div className="shop-cart-row" key={row.id}>
           <div><h3>{row.product?.name}</h3><p>{row.product?.quantity_description}</p><p>{kes(row.product?.price ?? 0)} each</p><strong>{kes((row.product?.price ?? 0) * row.quantity)}</strong></div>
@@ -81,7 +89,7 @@ function Checkout() {
         <section><h2>{needsShipping ? "Shipping address" : "Confirm order"}</h2><form onSubmit={submit} className="portal-form">
           {!signedIn && <><h3>Guest checkout</h3><label>Buyer full name<input name="customer_name" autoComplete="name" required minLength={2} maxLength={120} /></label><label>Email for your order<input name="customer_email" type="email" autoComplete="email" required maxLength={255} /></label></>}
           {needsShipping && <><label>Country<input name="country" required maxLength={80} value={country} onChange={(event) => setCountry(event.target.value)} /></label>{isKenya(country) && <label>Delivery county<select name="county" required value={county} onChange={(event) => setCounty(event.target.value)}>{COUNTIES.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>}{[["full_name", "Recipient full name"], ["phone", "Delivery phone"], ["city", "City / town"], ["address", "Street address / building"], ["postal_code", "Postal code (optional)"]].map(([name, label]) => <label key={name}>{label}<input name={name} required={name !== "postal_code"} maxLength={name === "address" ? 300 : 120} /></label>)}<p>CCAK delivery below 5 kg: KES 350 to Nairobi or Kiambu; KES 500 to other Kenyan counties. At 5 kg or above: KES 1,000 nationwide. International delivery is quoted separately.</p></>}
-          <Button className="btn btn-forest" type="submit" disabled={busy || !requestKey}><ShoppingBag />{busy ? "Saving…" : "Save order"}</Button>
+          <Button className="btn btn-forest" type="submit" disabled={busy || !requestKey || catalog.unavailable || unavailableItems.length > 0}><ShoppingBag />{busy ? "Saving…" : "Save order"}</Button>
         </form></section>
       </div> : <p className="shop-empty">Your cart is empty. <Link to="/">Browse the harvest shop</Link></p>}
       {signedIn && <section className="shop-orders"><div className="shop-orders-heading"><h2>Your saved orders</h2><Button asChild variant="outline"><Link to="/orders">My orders</Link></Button><Button variant="outline" disabled={busy} onClick={load}><RefreshCw />Refresh status</Button></div>

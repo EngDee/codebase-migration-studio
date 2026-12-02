@@ -6,13 +6,16 @@ import { guestSession } from "./guest-session.server";
 import { initiateStkPush, normaliseMpesaPhone, requireDarajaConfiguration } from "@/lib/payments/daraja";
 import { orderItems, canDownloadMaterial } from "./order-rules";
 import { automaticDelivery } from "./shipping";
+import { readSaleCatalog, shopPublicClient } from "./catalog.server";
+import { productWeights } from "./products";
 
 export const createGuestOrder = createServerFn({ method: "POST" }).inputValidator((input: unknown) => guestCheckoutSchema.parse(input)).handler(async ({ data }) => {
   const environment = requireShopPaymentMode(process.env["DARAJA_ENV"]);
   const hash = await guestSession(true);
-  const priced = priceCart(data.items);
+  const products = await readSaleCatalog(shopPublicClient(process.env["SUPABASE_URL"], process.env["SUPABASE_PUBLISHABLE_KEY"]));
+  const priced = priceCart(data.items, products);
   if (priced.needsShipping && !data.shipping) throw new Error("Delivery address is required.");
-  const delivery = automaticDelivery(priced.items, data.shipping);
+  const delivery = automaticDelivery(priced.items, data.shipping, productWeights(products));
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const previous = await supabaseAdmin.from("guest_shop_orders").select("id").eq("request_key", data.request_key).eq("guest_session_hash", hash).maybeSingle();
   if (previous.error) throw new Error("Could not check your order.");

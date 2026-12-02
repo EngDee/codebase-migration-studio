@@ -6,10 +6,14 @@ import { getCoffeeNews, type NewsItem } from "@/lib/news.functions";
 import { newsletterSchema, publicInquirySchema } from "@/lib/public-form-schemas";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import ccakLogo from "@/assets/ccak-logo.png.asset.json";
-import { PRODUCTS, kes, type CartItem } from "@/lib/shop/catalog";
+import { kes, type CartItem } from "@/lib/shop/catalog";
 import { CartLink, useShopCart } from "@/components/ShopCart";
-import { getWebsiteContent } from "@/lib/cms/content.functions";
-import type { CmsContent } from "@/lib/cms/schema";
+import { getWebsiteContent, getMemberDocuments, getPublicDocument, getMemberDocument } from "@/lib/cms/content.functions";
+import { visibleNow, stringDetail, type CmsContent, type CmsRecord } from "@/lib/cms/schema";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { saleCatalogQuery } from "@/lib/shop/catalog-query";
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Download, FileDown, ZoomIn } from "lucide-react";
 import { useAccount } from "@/hooks/use-account";
 
 const TITLE = "CCAK — Coffee Champions Association of Kenya";
@@ -83,6 +87,7 @@ export const Route = createFileRoute("/")({
     ],
     scripts: [{ type: "application/ld+json", children: JSON.stringify(jsonLd) }],
   }),
+  loader: ({ context }) => context.queryClient.ensureQueryData(saleCatalogQuery),
   component: Index,
 });
 
@@ -153,6 +158,35 @@ const CHERRY_COLORS = ["#2E7D32", "#C9A227", "#8B4513"];
 
 function Index() {
   const { data: account } = useAccount();
+  const { data: catalog, refetch: refreshCatalog } = useSuspenseQuery(saleCatalogQuery);
+  const [memberDocs, setMemberDocs] = useState<CmsRecord[]>([]);
+  const fetchMemberDocs = useServerFn(getMemberDocuments);
+  const publicDownload = useServerFn(getPublicDocument);
+  const memberDownload = useServerFn(getMemberDocument);
+  const [downloads, setDownloads] = useState<Record<string, { url: string; filename: string }>>({});
+  const downloadUrls = useRef<string[]>([]);
+  const [preparingDoc, setPreparingDoc] = useState("");
+  const [documentError, setDocumentError] = useState("");
+  const [galleryPhoto, setGalleryPhoto] = useState<CmsRecord | null>(null);
+  useEffect(() => {
+    let active = true;
+    setMemberDocs([]); setDownloads({});
+    downloadUrls.current.forEach((url) => URL.revokeObjectURL(url)); downloadUrls.current = [];
+    if (account) fetchMemberDocs().then((rows) => { if (active) setMemberDocs(rows as CmsRecord[]); }).catch(() => { if (active) setDocumentError("Member documents could not be loaded. Please try again."); });
+    return () => { active = false; };
+  }, [account?.user?.id, fetchMemberDocs]);
+  useEffect(() => () => downloadUrls.current.forEach((url) => URL.revokeObjectURL(url)), []);
+  const prepareDocument = async (record: CmsRecord) => {
+    setPreparingDoc(record.id); setDocumentError("");
+    try {
+      const result = await (stringDetail(record, "access_level") === "members_only" ? memberDownload : publicDownload)({ data: { id: record.id } });
+      const response = await fetch(result.url);
+      if (!response.ok) throw new Error("Download unavailable. Please try again.");
+      const url = URL.createObjectURL(await response.blob()); downloadUrls.current.push(url);
+      setDownloads((current) => ({ ...current, [record.id]: { url, filename: stringDetail(record, "filename") || `${record.title}.pdf` } }));
+    } catch (error) { setDocumentError(error instanceof Error ? error.message : "Download unavailable."); }
+    finally { setPreparingDoc(""); }
+  };
   const [scrolled, setScrolled] = useState(false);
   const [cms, setCms] = useState<CmsContent | null>(null);
   const fetchCms = useServerFn(getWebsiteContent);
@@ -222,7 +256,11 @@ function Index() {
   const copy = MODAL_COPY[modal ?? "partner"];
   const now = Date.now();
   const notices = (cms?.site_notices ?? []).filter((n) => n.is_active && (!n.starts_at || Date.parse(n.starts_at) <= now) && (!n.expires_at || Date.parse(n.expires_at) > now));
-  const settings = cms?.site_settings.find((r) => r.is_active);
+  const settings = cms?.site_settings.find(visibleNow);
+  const leaders = (cms?.leadership_profiles ?? []).filter(visibleNow);
+  const programs = (cms?.site_programs ?? []).filter(visibleNow);
+  const photos = (cms?.site_gallery ?? []).filter(visibleNow).filter((row) => Boolean(row.details["is_homepage_featured"]));
+  const documents = [...new Map([...(cms?.site_documents ?? []), ...(account ? memberDocs : [])].filter(visibleNow).map((row) => [row.id, row])).values()];
   const contact = (key: string, fallback: string) => { const v = settings?.details[key]; return typeof v === "string" && v.trim() ? v : fallback; };
 
   return (
@@ -299,17 +337,39 @@ function Index() {
           </div>
         </section>
 
+        <section className="cms-public-band" id="leadership" aria-labelledby="leadership-heading">
+          <div className="wrap">
+            <div className="section-head"><div><p className="eyebrow">Leadership & governance</p><h2 id="leadership-heading">The people behind CCAK</h2></div></div>
+            {leaders.length === 0 ? <p>Leadership profiles will appear here when published.</p> : [
+              ["national_executive", "National Executive"], ["national_board", "National Board"], ["county_director", "County Directors"], ["patron", "Patrons"],
+            ].map(([category, label]) => {
+              const group = leaders.filter((leader) => stringDetail(leader, "role_category") === category);
+              return group.length > 0 && <div className="cms-public-group" key={category}><h3>{label}</h3><div className="cms-public-grid">{group.map((leader) => <article className="cms-public-item" key={leader.id}>
+                {stringDetail(leader, "image_url") && <img className="cms-public-portrait" src={stringDetail(leader, "image_url")} alt={leader.title} loading="lazy" />}
+                <h3>{leader.title}</h3><p className="cms-public-role">{stringDetail(leader, "constitutional_title")}</p>
+                <details><summary>Biography</summary><p className="cms-public-copy">{stringDetail(leader, "biography")}</p></details>
+                {stringDetail(leader, "email") && <a className="cms-public-link" href={`mailto:${stringDetail(leader, "email")}`}>{stringDetail(leader, "email")}</a>}
+                {stringDetail(leader, "phone") && <a className="cms-public-link" href={`tel:${stringDetail(leader, "phone").replace(/[^+0-9]/g, "")}`}>{stringDetail(leader, "phone")}</a>}
+              </article>)}</div></div>;
+            })}
+          </div>
+        </section>
+
         <section className="programs" id="programs" aria-labelledby="programs-heading">
           <div className="wrap">
             <div className="section-head">
               <div>
                 <p className="eyebrow">Flagship programs</p>
-                <h2 id="programs-heading">Eight initiatives moving the sector forward</h2>
+                <h2 id="programs-heading">{programs.length ? "Programs & activities" : "Eight initiatives moving the sector forward"}</h2>
               </div>
               <p className="section-note">Every program pairs a field-level intervention with digital tools — tracked from budget to farmer impact.</p>
             </div>
             <ul className="program-grid">
-              {PROGRAMS.map(([ic, t, d]) => (
+              {programs.length > 0 ? programs.map((program) => <li key={program.id} className="program-card">
+                {stringDetail(program, "image_url") && <img className="cms-public-cover" src={stringDetail(program, "image_url")} alt={program.title} loading="lazy" />}
+                <span className="program-icon">{stringDetail(program, "code")}</span><h3>{program.title}</h3><p>{stringDetail(program, "tagline")}</p>
+                <p className="cms-public-copy">{stringDetail(program, "summary")}</p><span className="cms-public-role">{stringDetail(program, "status")}</span>
+              </li>) : PROGRAMS.map(([ic, t, d]) => (
                 <li key={t} className="program-card">
                   <span className="program-icon" aria-hidden="true">{ic}</span>
                   <h3>{t}</h3><p>{d}</p><span className="go">View program →</span>
@@ -353,11 +413,13 @@ function Index() {
               </div>
               <div><p className="section-note">Every purchase channels margin back to member cooperatives.</p><CartLink /></div>
             </div>
+            {catalog.unavailable && <div role="alert"><p>The shop is temporarily unavailable.</p><Button variant="outline" onClick={() => void refreshCatalog()}>Retry</Button></div>}
+            {!catalog.unavailable && catalog.products.length === 0 && <p>No items are currently available.</p>}
             <ul className="market-grid">
-              {PRODUCTS.map((product) => (
+              {catalog.products.map((product) => (
                 <li key={product.id} className="product-card">
-                  <div className="product-media" aria-hidden="true"><span>{product.tag}</span></div>
-                  <div className="product-body"><h3>{product.name}</h3><p>{product.quantity_description}</p><p className="price">{kes(product.price)}</p><AddToCart id={product.id} /></div>
+                  <div className="product-media">{product.image_url ? <img className="cms-public-cover" src={product.image_url} alt={product.name} loading="lazy" /> : <span>{product.tag}</span>}</div>
+                  <div className="product-body"><h3>{product.name}</h3><p>{product.quantity_description}</p><p className="price">{kes(product.price)}</p>{product.stock_status === "out_of_stock" ? <p>Out of stock</p> : <AddToCart id={product.id} />}</div>
                 </li>
               ))}
             </ul>
@@ -403,6 +465,26 @@ function Index() {
             <CoffeeNews />
           </div>
         </section>
+
+        <section className="cms-public-band" id="gallery" aria-labelledby="gallery-heading"><div className="wrap">
+          <div className="section-head"><div><p className="eyebrow">Across our coffee communities</p><h2 id="gallery-heading">Photo gallery</h2></div></div>
+          {photos.length === 0 ? <p>No photographs have been published yet.</p> : <div className="cms-public-grid">{photos.map((photo) => <figure className="cms-public-item" key={photo.id}>
+            <Button variant="ghost" className="cms-photo-button" aria-label={`View ${photo.title}`} onClick={() => setGalleryPhoto(photo)}><img className="cms-public-cover" src={stringDetail(photo, "image_url")} alt={photo.title} loading="lazy" /><ZoomIn aria-hidden="true" /></Button>
+            <figcaption><h3>{photo.title}</h3><p>{stringDetail(photo, "caption")}</p><small>{stringDetail(photo, "album_name")}</small></figcaption>
+          </figure>)}</div>}
+        </div></section>
+        <section className="cms-public-band" id="documents" aria-labelledby="documents-heading"><div className="wrap">
+          <div className="section-head"><div><p className="eyebrow">CCAK resource library</p><h2 id="documents-heading">Documents & publications</h2></div></div>
+          {documentError && <p role="alert">{documentError}</p>}
+          {documents.length === 0 && <p>No documents are currently published.</p>}
+          <ul className="cms-document-list">{documents.map((document) => {
+            const prepared = downloads[document.id];
+            return <li className="cms-document-row" key={document.id}><div><h3>{document.title}</h3><p>{stringDetail(document, "description")}</p><small>{stringDetail(document, "category").replace(/_/g, " ")} · {stringDetail(document, "access_level") === "members_only" ? "Members only" : "Public"}{stringDetail(document, "publication_date") && ` · ${stringDetail(document, "publication_date")}`}</small></div>
+              {prepared ? <Button asChild className="btn btn-forest"><a href={prepared.url} download={prepared.filename}><Download />Download</a></Button> : <Button variant="outline" disabled={Boolean(preparingDoc)} onClick={() => void prepareDocument(document)}><FileDown />{preparingDoc === document.id ? "Preparing…" : "Prepare download"}</Button>}
+            </li>;
+          })}</ul>
+          {!account && <Button asChild variant="outline"><Link to="/auth">Sign in for member documents</Link></Button>}
+        </div></section>
 
         <section className="partners" aria-labelledby="partners-heading">
           <h2 id="partners-heading" className="visually-hidden">Our partners</h2>
@@ -470,6 +552,11 @@ function Index() {
         </div>
       </footer>
 
+      <Dialog open={Boolean(galleryPhoto)} onOpenChange={(open) => { if (!open) setGalleryPhoto(null); }}>
+        <DialogContent className="cms-gallery-dialog"><DialogTitle>{galleryPhoto?.title}</DialogTitle><DialogDescription>{stringDetail(galleryPhoto ?? undefined, "caption") || "CCAK photo gallery"}</DialogDescription>
+          {galleryPhoto && <img src={stringDetail(galleryPhoto, "image_url")} alt={galleryPhoto.title} />}
+        </DialogContent>
+      </Dialog>
       <div
         className={`modal-backdrop${modal ? " open" : ""}`}
         aria-hidden={!modal}
