@@ -18,14 +18,14 @@ export const createShopOrder = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => checkoutSchema.parse(data))
   .handler(async ({ data, context }) => {
     const environment = requireShopPaymentMode(process.env["DARAJA_ENV"]);
+    const { data: previous, error: previousError } = await context.supabase.from("shop_orders").select("id").eq("request_key", data.request_key).maybeSingle();
+    if (previousError) throw new Error("Could not check your order. Try again.");
+    if (previous) return previous;
     const products = await readSaleCatalog(context.supabase);
     const priced = priceCart(data.items, products);
     if (priced.needsShipping && !data.shipping) throw new Error("Delivery address is required.");
     const delivery = automaticDelivery(priced.items, data.shipping, productWeights(products));
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: previous, error: previousError } = await context.supabase.from("shop_orders").select("id").eq("request_key", data.request_key).maybeSingle();
-    if (previousError) throw new Error("Could not check your order. Try again.");
-    if (previous) return previous;
     const { data: order, error } = await supabaseAdmin.from("shop_orders").insert({
       user_id: context.userId, request_key: data.request_key, items: priced.items,
       subtotal_kes: priced.subtotal, shipping_address: data.shipping ?? null,

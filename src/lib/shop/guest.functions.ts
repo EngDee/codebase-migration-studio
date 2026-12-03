@@ -12,14 +12,14 @@ import { productWeights } from "./products";
 export const createGuestOrder = createServerFn({ method: "POST" }).inputValidator((input: unknown) => guestCheckoutSchema.parse(input)).handler(async ({ data }) => {
   const environment = requireShopPaymentMode(process.env["DARAJA_ENV"]);
   const hash = await guestSession(true);
-  const products = await readSaleCatalog(shopPublicClient(process.env["SUPABASE_URL"], process.env["SUPABASE_PUBLISHABLE_KEY"]));
-  const priced = priceCart(data.items, products);
-  if (priced.needsShipping && !data.shipping) throw new Error("Delivery address is required.");
-  const delivery = automaticDelivery(priced.items, data.shipping, productWeights(products));
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const previous = await supabaseAdmin.from("guest_shop_orders").select("id").eq("request_key", data.request_key).eq("guest_session_hash", hash).maybeSingle();
   if (previous.error) throw new Error("Could not check your order.");
   if (previous.data) return previous.data;
+  const products = await readSaleCatalog(shopPublicClient(process.env["SUPABASE_URL"], process.env["SUPABASE_PUBLISHABLE_KEY"]));
+  const priced = priceCart(data.items, products);
+  if (priced.needsShipping && !data.shipping) throw new Error("Delivery address is required.");
+  const delivery = automaticDelivery(priced.items, data.shipping, productWeights(products));
   const recent = await supabaseAdmin.from("guest_shop_orders").select("id", { count: "exact", head: true }).eq("guest_session_hash", hash).gte("created_at", new Date(Date.now() - 3600000).toISOString());
   if (recent.error || (recent.count ?? 0) >= 10) throw new Error("Please wait before placing more orders, or contact CCAK.");
   const result = await supabaseAdmin.from("guest_shop_orders").insert({ payment_environment: environment, guest_session_hash: hash, request_key: data.request_key, customer_name: data.customer_name, customer_email: data.customer_email, items: priced.items, subtotal_kes: priced.subtotal, shipping_address: data.shipping ?? null, shipping_kes: delivery.fee, shipping_quote_reference: delivery.reference, amount_kes: delivery.fee === null ? null : priced.subtotal + delivery.fee, status: delivery.fee === null ? "awaiting_quote" : "ready" }).select("id").single();

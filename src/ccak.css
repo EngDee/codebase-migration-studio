@@ -841,3 +841,7 @@ footer li a:hover{color:var(--gold-soft);}
 .cms-gallery-dialog{max-width:60rem;max-height:90dvh;overflow-y:auto;}
 .cms-gallery-dialog img{max-height:70dvh;object-fit:contain;width:100%;}
 @media(max-width:600px){.cms-document-row{grid-template-columns:minmax(0,1fr);}.cms-document-row>a,.cms-document-row>button{justify-self:start;}.cms-gallery-dialog{width:calc(100% - 2rem);}}
+
+/* Prevent long program names from widening the phone layout. */
+.program-card{min-width:0;overflow-wrap:anywhere;}
+@media(max-width:600px){.program-grid{grid-template-columns:minmax(0,1fr);}}

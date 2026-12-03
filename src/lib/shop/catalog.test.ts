@@ -16,6 +16,9 @@ describe("approved shop pricing", () => {
   it("prices course access at KES 2500 without shipping", () => { const cart = priceCart([{ id: "export-course", quantity: 1 }]); expect(cart.subtotal).toBe(2500); expect(cart.needsShipping).toBe(false); });
   it("calculates quantities using server prices and requires courier quote for goods", () => { const cart = priceCart([{ id: "nyeri-aa", quantity: 2, price: 1 }, { id: "ccak-tote", quantity: 1 }]); expect(cart.subtotal).toBe(2550); expect(cart.needsShipping).toBe(true); });
   it("rejects unknown products and duplicate lines", () => { expect(() => priceCart([{ id: "fake", quantity: 1 }])).toThrow(); expect(() => priceCart([{ id: "nyeri-aa", quantity: 1 }, { id: "nyeri-aa", quantity: 1 }])).toThrow(); });
+  it("blocks an out-of-stock CMS product", () => {
+    expect(() => priceCart([{ id: "cms-coffee", quantity: 1 }], [{ id: "cms-coffee", name: "Coffee", tag: "Coffee", price: 1500, physical: true, quantity_description: "500 g", unit_weight_grams: 500, stock_status: "out_of_stock" }])).toThrow("Product unavailable");
+  });
   it("permits explicitly configured live M-Pesa payments", () => { expect(requireShopPaymentMode("production")).toBe("production"); });
   it("never silently defaults an unconfigured payment to sandbox", () => { expect(() => requireShopPaymentMode(undefined)).toThrow(); expect(() => requireShopPaymentMode("invalid")).toThrow(); });
   it("keeps explicitly configured historical sandbox testing separate", () => { expect(requireShopPaymentMode("sandbox")).toBe("sandbox"); });

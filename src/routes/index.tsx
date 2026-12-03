@@ -174,7 +174,7 @@ function Index() {
     downloadUrls.current.forEach((url) => URL.revokeObjectURL(url)); downloadUrls.current = [];
     if (account) fetchMemberDocs().then((rows) => { if (active) setMemberDocs(rows as CmsRecord[]); }).catch(() => { if (active) setDocumentError("Member documents could not be loaded. Please try again."); });
     return () => { active = false; };
-  }, [account?.user?.id, fetchMemberDocs]);
+  }, [account?.id, fetchMemberDocs]);
   useEffect(() => () => downloadUrls.current.forEach((url) => URL.revokeObjectURL(url)), []);
   const prepareDocument = async (record: CmsRecord) => {
     setPreparingDoc(record.id); setDocumentError("");
@@ -256,11 +256,11 @@ function Index() {
   const copy = MODAL_COPY[modal ?? "partner"];
   const now = Date.now();
   const notices = (cms?.site_notices ?? []).filter((n) => n.is_active && (!n.starts_at || Date.parse(n.starts_at) <= now) && (!n.expires_at || Date.parse(n.expires_at) > now));
-  const settings = cms?.site_settings.find(visibleNow);
-  const leaders = (cms?.leadership_profiles ?? []).filter(visibleNow);
-  const programs = (cms?.site_programs ?? []).filter(visibleNow);
-  const photos = (cms?.site_gallery ?? []).filter(visibleNow).filter((row) => Boolean(row.details["is_homepage_featured"]));
-  const documents = [...new Map([...(cms?.site_documents ?? []), ...(account ? memberDocs : [])].filter(visibleNow).map((row) => [row.id, row])).values()];
+  const settings = cms?.site_settings.find((row) => visibleNow(row));
+  const leaders = (cms?.leadership_profiles ?? []).filter((row) => visibleNow(row));
+  const programs = (cms?.site_programs ?? []).filter((row) => visibleNow(row));
+  const photos = (cms?.site_gallery ?? []).filter((row) => visibleNow(row)).filter((row) => Boolean(row.details["is_homepage_featured"]));
+  const documents = [...new Map([...(cms?.site_documents ?? []), ...(account ? memberDocs : [])].filter((row) => visibleNow(row)).map((row) => [row.id, row])).values()];
   const contact = (key: string, fallback: string) => { const v = settings?.details[key]; return typeof v === "string" && v.trim() ? v : fallback; };
 
   return (

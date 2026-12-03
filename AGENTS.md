@@ -44,3 +44,7 @@
 
 ## Website CMS
 - The CMS editor lives in the admin page's "Website content" tab (national admins only, re-checked server-side); public pages read CMS rows client-side and fall back to built-in copy so an empty or failing CMS never blanks the site.
+
+- Resolve sale products through public_shop_catalog for storefront and member/guest order creation; CMS overrides suppress original fallbacks even when unpublished, and order snapshots never reprice after saving.
+- Keep the sale catalogue server helper self-contained under src/lib/shop so attached library components do not import excluded CMS preview code.
+- Prepare CMS document blobs before download activation and clear private prepared files on account changes to preserve mobile downloads and member-only access.

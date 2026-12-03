@@ -169,6 +169,13 @@
       "when": 1796183926235,
       "tag": "0023_public_cms_shop_catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796268832060,
+      "tag": "0024_published_website_media_reads",
+      "breakpoints": true
     }
   ]
 }

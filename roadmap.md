@@ -1,14 +1,15 @@
 ## Current request — CMS storefront and public content
-- [ ] Connect active CMS products to member/guest checkout, trusted pricing, and delivery weights.
-- [ ] Display published leadership, programs, gallery, and public/member document downloads.
-- [ ] Verify existing shop regressions and desktop/mobile flows without creating demonstration records or requesting charges.
-- [ ] Review the website-media security finding without hiding legitimate website photos.
+- [x] Connect active CMS products to member/guest checkout, trusted pricing, and delivery weights; trusted catalogue failures stop checkout and saved orders retain original totals.
+- [x] Display published leadership, programs, gallery, and public/member document downloads; drafts/expired documents cannot be downloaded and unpublished photos remain private.
+- [x] All 124 tests pass; real catalogue/cart/county fees and signed-in membership verified. Browser-only fixtures verify populated leadership/programs/gallery/document download and dynamic cart on desktop/mobile without persisted demonstration records or charges.
+- [ ] Verify actual CMS publish/readback, real member document download and order save/payment: waiting for real CMS content, an authorised national-admin session, and an authorised purchase; current signed-in requester is not an administrator.
+- [x] Restrict public media access to files referenced by currently published CMS content; national staff retain upload/preview access. Security finding cleared.
 
 # CCAK backend activation
 
 ## Current request — seven-module website CMS
-- [ ] Add secure notices, leadership, programs, shop products, documents, gallery, and contact/settings storage.
-- [ ] Build all seven editors within the existing admin page and connect the public website and checkout.
+- [x] Add secure notices, leadership, programs, shop products, documents, gallery, and contact/settings storage.
+- [x] Build all seven editors within the existing admin page and connect the public website and checkout.
 - [ ] Verify permissions, uploads, publication, dynamic product pricing, and desktop/mobile editing.
 
 ## Current request — automatic Kenyan delivery
@@ -93,5 +94,5 @@
 
 Later stages outside the completed form activation: full registration wizard, card downloads/QR display, announcements and report-export interfaces.
 ## Pending
-- Academy virtual classes (courses, lecturers, attendance, lecturer pay) — next build
+- Academy virtual classes (courses, lecturers, attendance only; no lecturer pay) — next build
 - Monero (XMR) wallet — waiting for address
