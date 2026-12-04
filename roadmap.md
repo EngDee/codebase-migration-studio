@@ -1,3 +1,9 @@
+## Current request — CCAK Coffee Academy LMS
+- [ ] Deploy protected courses, cohorts, enrolment, sessions, attendance and certificates.
+- [ ] Build course catalogue, student/lecturer classrooms and national-admin Academy editor.
+- [ ] Connect production-verified M-Pesa and existing treasury review; test permissions, attendance rules and certificates.
+- [ ] Verify desktop/mobile and authenticated Academy flows; report unavailable streaming or payment verification separately.
+
 ## Current request — CMS storefront and public content
 - [x] Connect active CMS products to member/guest checkout, trusted pricing, and delivery weights; trusted catalogue failures stop checkout and saved orders retain original totals.
 - [x] Display published leadership, programs, gallery, and public/member document downloads; drafts/expired documents cannot be downloaded and unpublished photos remain private.

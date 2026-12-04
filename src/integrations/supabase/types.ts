@@ -14,6 +14,433 @@ export type Database = {
   }
   public: {
     Tables: {
+      academy_certificates: {
+        Row: {
+          certificate_number: string
+          course_id: string
+          course_title: string
+          created_at: string
+          enrollment_id: string
+          final_attendance_rate: number
+          id: string
+          issue_date: string
+          signature_hash: string
+          student_id: string
+          student_name: string
+          verification_url: string
+        }
+        ComputedFields: never
+        Insert: {
+          certificate_number: string
+          course_id: string
+          course_title: string
+          created_at?: string
+          enrollment_id: string
+          final_attendance_rate: number
+          id?: string
+          issue_date?: string
+          signature_hash: string
+          student_id: string
+          student_name: string
+          verification_url: string
+        }
+        Update: {
+          certificate_number?: string
+          course_id?: string
+          course_title?: string
+          created_at?: string
+          enrollment_id?: string
+          final_attendance_rate?: number
+          id?: string
+          issue_date?: string
+          signature_hash?: string
+          student_id?: string
+          student_name?: string
+          verification_url?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_certificates_course_id_fkey"
+            columns: ["course_id"]
+            isOneToOne: false
+            referencedRelation: "academy_courses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_certificates_enrollment_id_fkey"
+            columns: ["enrollment_id"]
+            isOneToOne: true
+            referencedRelation: "academy_enrollments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_certificates_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      academy_cohorts: {
+        Row: {
+          course_id: string
+          created_at: string
+          end_date: string
+          id: string
+          max_students: number
+          name: string
+          start_date: string
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          course_id: string
+          created_at?: string
+          end_date: string
+          id?: string
+          max_students?: number
+          name: string
+          start_date: string
+          status?: string
+        }
+        Update: {
+          course_id?: string
+          created_at?: string
+          end_date?: string
+          id?: string
+          max_students?: number
+          name?: string
+          start_date?: string
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_cohorts_course_id_fkey"
+            columns: ["course_id"]
+            isOneToOne: false
+            referencedRelation: "academy_courses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      academy_courses: {
+        Row: {
+          created_at: string
+          description: string
+          duration_weeks: number
+          id: string
+          level: string
+          modules: NonNullable<Json>
+          price_kes: number
+          slug: string
+          status: string
+          summary: string
+          thumbnail_url: string | null
+          title: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          description: string
+          duration_weeks?: number
+          id?: string
+          level?: string
+          modules?: NonNullable<Json>
+          price_kes?: number
+          slug: string
+          status?: string
+          summary: string
+          thumbnail_url?: string | null
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          duration_weeks?: number
+          id?: string
+          level?: string
+          modules?: NonNullable<Json>
+          price_kes?: number
+          slug?: string
+          status?: string
+          summary?: string
+          thumbnail_url?: string | null
+          title?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      academy_enrollments: {
+        Row: {
+          amount_kes: number
+          attendance_rate: number
+          checkout_request_id: string | null
+          cohort_id: string
+          enrolled_at: string
+          id: string
+          merchant_request_id: string | null
+          payment_environment: string
+          payment_method: string | null
+          payment_ref: string | null
+          payment_started_at: string | null
+          payment_status: string
+          phone: string | null
+          status: string
+          student_id: string
+          verification_checked_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          amount_kes: number
+          attendance_rate?: number
+          checkout_request_id?: string | null
+          cohort_id: string
+          enrolled_at?: string
+          id?: string
+          merchant_request_id?: string | null
+          payment_environment?: string
+          payment_method?: string | null
+          payment_ref?: string | null
+          payment_started_at?: string | null
+          payment_status?: string
+          phone?: string | null
+          status?: string
+          student_id: string
+          verification_checked_at?: string | null
+        }
+        Update: {
+          amount_kes?: number
+          attendance_rate?: number
+          checkout_request_id?: string | null
+          cohort_id?: string
+          enrolled_at?: string
+          id?: string
+          merchant_request_id?: string | null
+          payment_environment?: string
+          payment_method?: string | null
+          payment_ref?: string | null
+          payment_started_at?: string | null
+          payment_status?: string
+          phone?: string | null
+          status?: string
+          student_id?: string
+          verification_checked_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_enrollments_cohort_id_fkey"
+            columns: ["cohort_id"]
+            isOneToOne: false
+            referencedRelation: "academy_cohorts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_enrollments_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      academy_lecturer_assignments: {
+        Row: {
+          assigned_at: string
+          cohort_id: string
+          id: string
+          lecturer_id: string
+          role: string
+        }
+        ComputedFields: never
+        Insert: {
+          assigned_at?: string
+          cohort_id: string
+          id?: string
+          lecturer_id: string
+          role?: string
+        }
+        Update: {
+          assigned_at?: string
+          cohort_id?: string
+          id?: string
+          lecturer_id?: string
+          role?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_lecturer_assignments_cohort_id_fkey"
+            columns: ["cohort_id"]
+            isOneToOne: false
+            referencedRelation: "academy_cohorts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_lecturer_assignments_lecturer_id_fkey"
+            columns: ["lecturer_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      academy_questions: {
+        Row: {
+          answer: string | null
+          answered_by: string | null
+          created_at: string
+          id: string
+          question: string
+          session_id: string
+          student_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          answer?: string | null
+          answered_by?: string | null
+          created_at?: string
+          id?: string
+          question: string
+          session_id: string
+          student_id: string
+        }
+        Update: {
+          answer?: string | null
+          answered_by?: string | null
+          created_at?: string
+          id?: string
+          question?: string
+          session_id?: string
+          student_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_questions_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "academy_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_questions_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      academy_session_attendance: {
+        Row: {
+          evaluation: Json | null
+          excuse_reason: string | null
+          excused: boolean
+          first_ping_at: string
+          heartbeat_count: number
+          id: string
+          last_ping_at: string
+          rural_mode_used: boolean
+          session_id: string
+          student_id: string
+          total_active_seconds: number
+        }
+        ComputedFields: never
+        Insert: {
+          evaluation?: Json | null
+          excuse_reason?: string | null
+          excused?: boolean
+          first_ping_at?: string
+          heartbeat_count?: number
+          id?: string
+          last_ping_at?: string
+          rural_mode_used?: boolean
+          session_id: string
+          student_id: string
+          total_active_seconds?: number
+        }
+        Update: {
+          evaluation?: Json | null
+          excuse_reason?: string | null
+          excused?: boolean
+          first_ping_at?: string
+          heartbeat_count?: number
+          id?: string
+          last_ping_at?: string
+          rural_mode_used?: boolean
+          session_id?: string
+          student_id?: string
+          total_active_seconds?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_session_attendance_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "academy_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_session_attendance_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      academy_sessions: {
+        Row: {
+          cohort_id: string
+          id: string
+          meeting_url: string | null
+          recording_url: string | null
+          rural_audio_stream_url: string | null
+          scheduled_end: string
+          scheduled_start: string
+          session_number: number
+          slides_manifest: NonNullable<Json>
+          status: string
+          title: string
+        }
+        ComputedFields: never
+        Insert: {
+          cohort_id: string
+          id?: string
+          meeting_url?: string | null
+          recording_url?: string | null
+          rural_audio_stream_url?: string | null
+          scheduled_end: string
+          scheduled_start: string
+          session_number: number
+          slides_manifest?: NonNullable<Json>
+          status?: string
+          title: string
+        }
+        Update: {
+          cohort_id?: string
+          id?: string
+          meeting_url?: string | null
+          recording_url?: string | null
+          rural_audio_stream_url?: string | null
+          scheduled_end?: string
+          scheduled_start?: string
+          session_number?: number
+          slides_manifest?: NonNullable<Json>
+          status?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_sessions_cohort_id_fkey"
+            columns: ["cohort_id"]
+            isOneToOne: false
+            referencedRelation: "academy_cohorts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       audit_logs: {
         Row: {
           action: string
@@ -1653,6 +2080,163 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      academy_answer: {
+        Args: { p_answer: string; p_question: string }
+        Returns: undefined
+      }
+      academy_attendance_rate: {
+        Args: { p_enrollment: string }
+        Returns: number
+      }
+      academy_claim_payment: {
+        Args: {
+          p_enrollment: string
+          p_environment: string
+          p_phone: string
+          p_user: string
+        }
+        Returns: {
+          amount_kes: number
+          attendance_rate: number
+          checkout_request_id: string | null
+          cohort_id: string
+          enrolled_at: string
+          id: string
+          merchant_request_id: string | null
+          payment_environment: string
+          payment_method: string | null
+          payment_ref: string | null
+          payment_started_at: string | null
+          payment_status: string
+          phone: string | null
+          status: string
+          student_id: string
+          verification_checked_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "academy_enrollments"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      academy_enroll: {
+        Args: { p_cohort: string }
+        Returns: {
+          amount_kes: number
+          attendance_rate: number
+          checkout_request_id: string | null
+          cohort_id: string
+          enrolled_at: string
+          id: string
+          merchant_request_id: string | null
+          payment_environment: string
+          payment_method: string | null
+          payment_ref: string | null
+          payment_started_at: string | null
+          payment_status: string
+          phone: string | null
+          status: string
+          student_id: string
+          verification_checked_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "academy_enrollments"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      academy_evaluate: {
+        Args: { p_answers: Json; p_session: string }
+        Returns: undefined
+      }
+      academy_excuse: {
+        Args: { p_attendance: string; p_excused: boolean; p_reason: string }
+        Returns: undefined
+      }
+      academy_has_access: { Args: { p_cohort: string }; Returns: boolean }
+      academy_heartbeat: {
+        Args: { p_rural: boolean; p_session: string }
+        Returns: {
+          evaluation: Json | null
+          excuse_reason: string | null
+          excused: boolean
+          first_ping_at: string
+          heartbeat_count: number
+          id: string
+          last_ping_at: string
+          rural_mode_used: boolean
+          session_id: string
+          student_id: string
+          total_active_seconds: number
+        }
+        SetofOptions: {
+          from: "*"
+          to: "academy_session_attendance"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      academy_is_lecturer: { Args: { p_cohort: string }; Returns: boolean }
+      academy_issue_certificate: {
+        Args: { p_enrollment: string }
+        Returns: {
+          certificate_number: string
+          course_id: string
+          course_title: string
+          created_at: string
+          enrollment_id: string
+          final_attendance_rate: number
+          id: string
+          issue_date: string
+          signature_hash: string
+          student_id: string
+          student_name: string
+          verification_url: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "academy_certificates"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      academy_manage: {
+        Args: { p_kind: string; p_payload: Json }
+        Returns: string
+      }
+      academy_question: {
+        Args: { p_question: string; p_session: string }
+        Returns: undefined
+      }
+      academy_settle_payment: {
+        Args: {
+          p_checkout: string
+          p_enrollment: string
+          p_environment: string
+          p_receipt?: string
+          p_result: number
+        }
+        Returns: undefined
+      }
+      academy_submit_crypto: {
+        Args: { p_asset: string; p_enrollment: string; p_txid: string }
+        Returns: Json
+      }
+      academy_verify_certificate: {
+        Args: { p_number: string }
+        Returns: {
+          certificate_number: string
+          course_title: string
+          final_attendance_rate: number
+          issue_date: string
+          signature_hash: string
+          student_name: string
+          verification_url: string
+        }[]
+      }
+      academy_workspace: { Args: { p_admin?: boolean }; Returns: Json }
       assign_membership_role: {
         Args: {
           assigned_county?: string
