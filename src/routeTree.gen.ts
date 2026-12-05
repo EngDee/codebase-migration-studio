@@ -19,10 +19,18 @@ import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
 import { Route as AuthenticatedMembershipRouteImport } from './routes/_authenticated/membership'
 import { Route as AuthenticatedOrdersRouteImport } from './routes/_authenticated/orders'
+import { Route as AcademyIndexRouteImport } from './routes/academy.index'
+import { Route as AcademySlugRouteImport } from './routes/academy.$slug'
 import { Route as GuestOrderOrderIdRouteImport } from './routes/guest-order.$orderId'
+import { Route as AuthenticatedAcademyLecturerRouteImport } from './routes/_authenticated/academy.lecturer'
+import { Route as AuthenticatedAcademyStudentRouteImport } from './routes/_authenticated/academy.student'
+import { Route as AuthenticatedAdminAcademyRouteImport } from './routes/_authenticated/admin_.academy'
 import { Route as AuthenticatedOrdersOrderIdRouteImport } from './routes/_authenticated/orders.$orderId'
+import { Route as AcademyVerifyCertIdRouteImport } from './routes/academy.verify.$certId'
 import { Route as ApiMpesaCallbackRouteImport } from './routes/api/mpesa/callback'
+import { Route as AuthenticatedAcademyClassroomSessionIdRouteImport } from './routes/_authenticated/academy.classroom.$sessionId'
 import { Route as ApiPublicMpesaCallbackRouteImport } from './routes/api/public/mpesa/callback'
+import { Route as ApiPublicAcademyMpesaCallbackRouteImport } from './routes/api/public/academy/mpesa/callback'
 import { Route as ApiPublicDonateMpesaCallbackRouteImport } from './routes/api/public/donate/mpesa/callback'
 import { Route as ApiPublicShopMpesaCallbackRouteImport } from './routes/api/public/shop/mpesa/callback'
 
@@ -75,27 +83,72 @@ const AuthenticatedOrdersRoute = AuthenticatedOrdersRouteImport.update({
   path: '/orders',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AcademyIndexRoute = AcademyIndexRouteImport.update({
+  id: '/academy/',
+  path: '/academy/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AcademySlugRoute = AcademySlugRouteImport.update({
+  id: '/academy/$slug',
+  path: '/academy/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const GuestOrderOrderIdRoute = GuestOrderOrderIdRouteImport.update({
   id: '/guest-order/$orderId',
   path: '/guest-order/$orderId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAcademyLecturerRoute =
+  AuthenticatedAcademyLecturerRouteImport.update({
+    id: '/academy/lecturer',
+    path: '/academy/lecturer',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedAcademyStudentRoute =
+  AuthenticatedAcademyStudentRouteImport.update({
+    id: '/academy/student',
+    path: '/academy/student',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedAdminAcademyRoute =
+  AuthenticatedAdminAcademyRouteImport.update({
+    id: '/admin_/academy',
+    path: '/admin/academy',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedOrdersOrderIdRoute =
   AuthenticatedOrdersOrderIdRouteImport.update({
     id: '/$orderId',
     path: '/$orderId',
     getParentRoute: () => AuthenticatedOrdersRoute,
   } as any)
+const AcademyVerifyCertIdRoute = AcademyVerifyCertIdRouteImport.update({
+  id: '/academy/verify/$certId',
+  path: '/academy/verify/$certId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMpesaCallbackRoute = ApiMpesaCallbackRouteImport.update({
   id: '/api/mpesa/callback',
   path: '/api/mpesa/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAcademyClassroomSessionIdRoute =
+  AuthenticatedAcademyClassroomSessionIdRouteImport.update({
+    id: '/academy/classroom/$sessionId',
+    path: '/academy/classroom/$sessionId',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const ApiPublicMpesaCallbackRoute = ApiPublicMpesaCallbackRouteImport.update({
   id: '/api/public/mpesa/callback',
   path: '/api/public/mpesa/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicAcademyMpesaCallbackRoute =
+  ApiPublicAcademyMpesaCallbackRouteImport.update({
+    id: '/api/public/academy/mpesa/callback',
+    path: '/api/public/academy/mpesa/callback',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicDonateMpesaCallbackRoute =
   ApiPublicDonateMpesaCallbackRouteImport.update({
     id: '/api/public/donate/mpesa/callback',
@@ -119,10 +172,18 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AuthenticatedAdminRoute
   '/membership': typeof AuthenticatedMembershipRoute
   '/orders': typeof AuthenticatedOrdersRouteWithChildren
+  '/academy/$slug': typeof AcademySlugRoute
   '/guest-order/$orderId': typeof GuestOrderOrderIdRoute
+  '/academy/': typeof AcademyIndexRoute
+  '/academy/lecturer': typeof AuthenticatedAcademyLecturerRoute
+  '/academy/student': typeof AuthenticatedAcademyStudentRoute
+  '/admin/academy': typeof AuthenticatedAdminAcademyRoute
   '/orders/$orderId': typeof AuthenticatedOrdersOrderIdRoute
+  '/academy/verify/$certId': typeof AcademyVerifyCertIdRoute
   '/api/mpesa/callback': typeof ApiMpesaCallbackRoute
+  '/academy/classroom/$sessionId': typeof AuthenticatedAcademyClassroomSessionIdRoute
   '/api/public/mpesa/callback': typeof ApiPublicMpesaCallbackRoute
+  '/api/public/academy/mpesa/callback': typeof ApiPublicAcademyMpesaCallbackRoute
   '/api/public/donate/mpesa/callback': typeof ApiPublicDonateMpesaCallbackRoute
   '/api/public/shop/mpesa/callback': typeof ApiPublicShopMpesaCallbackRoute
 }
@@ -136,10 +197,18 @@ export interface FileRoutesByTo {
   '/admin': typeof AuthenticatedAdminRoute
   '/membership': typeof AuthenticatedMembershipRoute
   '/orders': typeof AuthenticatedOrdersRouteWithChildren
+  '/academy/$slug': typeof AcademySlugRoute
   '/guest-order/$orderId': typeof GuestOrderOrderIdRoute
+  '/academy': typeof AcademyIndexRoute
+  '/academy/lecturer': typeof AuthenticatedAcademyLecturerRoute
+  '/academy/student': typeof AuthenticatedAcademyStudentRoute
+  '/admin/academy': typeof AuthenticatedAdminAcademyRoute
   '/orders/$orderId': typeof AuthenticatedOrdersOrderIdRoute
+  '/academy/verify/$certId': typeof AcademyVerifyCertIdRoute
   '/api/mpesa/callback': typeof ApiMpesaCallbackRoute
+  '/academy/classroom/$sessionId': typeof AuthenticatedAcademyClassroomSessionIdRoute
   '/api/public/mpesa/callback': typeof ApiPublicMpesaCallbackRoute
+  '/api/public/academy/mpesa/callback': typeof ApiPublicAcademyMpesaCallbackRoute
   '/api/public/donate/mpesa/callback': typeof ApiPublicDonateMpesaCallbackRoute
   '/api/public/shop/mpesa/callback': typeof ApiPublicShopMpesaCallbackRoute
 }
@@ -155,10 +224,18 @@ export interface FileRoutesById {
   '/_authenticated/admin': typeof AuthenticatedAdminRoute
   '/_authenticated/membership': typeof AuthenticatedMembershipRoute
   '/_authenticated/orders': typeof AuthenticatedOrdersRouteWithChildren
+  '/academy/$slug': typeof AcademySlugRoute
   '/guest-order/$orderId': typeof GuestOrderOrderIdRoute
+  '/academy/': typeof AcademyIndexRoute
+  '/_authenticated/academy/lecturer': typeof AuthenticatedAcademyLecturerRoute
+  '/_authenticated/academy/student': typeof AuthenticatedAcademyStudentRoute
+  '/_authenticated/admin_/academy': typeof AuthenticatedAdminAcademyRoute
   '/_authenticated/orders/$orderId': typeof AuthenticatedOrdersOrderIdRoute
+  '/academy/verify/$certId': typeof AcademyVerifyCertIdRoute
   '/api/mpesa/callback': typeof ApiMpesaCallbackRoute
+  '/_authenticated/academy/classroom/$sessionId': typeof AuthenticatedAcademyClassroomSessionIdRoute
   '/api/public/mpesa/callback': typeof ApiPublicMpesaCallbackRoute
+  '/api/public/academy/mpesa/callback': typeof ApiPublicAcademyMpesaCallbackRoute
   '/api/public/donate/mpesa/callback': typeof ApiPublicDonateMpesaCallbackRoute
   '/api/public/shop/mpesa/callback': typeof ApiPublicShopMpesaCallbackRoute
 }
@@ -174,10 +251,18 @@ export interface FileRouteTypes {
     | '/admin'
     | '/membership'
     | '/orders'
+    | '/academy/$slug'
     | '/guest-order/$orderId'
+    | '/academy/'
+    | '/academy/lecturer'
+    | '/academy/student'
+    | '/admin/academy'
     | '/orders/$orderId'
+    | '/academy/verify/$certId'
     | '/api/mpesa/callback'
+    | '/academy/classroom/$sessionId'
     | '/api/public/mpesa/callback'
+    | '/api/public/academy/mpesa/callback'
     | '/api/public/donate/mpesa/callback'
     | '/api/public/shop/mpesa/callback'
   fileRoutesByTo: FileRoutesByTo
@@ -191,10 +276,18 @@ export interface FileRouteTypes {
     | '/admin'
     | '/membership'
     | '/orders'
+    | '/academy/$slug'
     | '/guest-order/$orderId'
+    | '/academy'
+    | '/academy/lecturer'
+    | '/academy/student'
+    | '/admin/academy'
     | '/orders/$orderId'
+    | '/academy/verify/$certId'
     | '/api/mpesa/callback'
+    | '/academy/classroom/$sessionId'
     | '/api/public/mpesa/callback'
+    | '/api/public/academy/mpesa/callback'
     | '/api/public/donate/mpesa/callback'
     | '/api/public/shop/mpesa/callback'
   id:
@@ -209,10 +302,18 @@ export interface FileRouteTypes {
     | '/_authenticated/admin'
     | '/_authenticated/membership'
     | '/_authenticated/orders'
+    | '/academy/$slug'
     | '/guest-order/$orderId'
+    | '/academy/'
+    | '/_authenticated/academy/lecturer'
+    | '/_authenticated/academy/student'
+    | '/_authenticated/admin_/academy'
     | '/_authenticated/orders/$orderId'
+    | '/academy/verify/$certId'
     | '/api/mpesa/callback'
+    | '/_authenticated/academy/classroom/$sessionId'
     | '/api/public/mpesa/callback'
+    | '/api/public/academy/mpesa/callback'
     | '/api/public/donate/mpesa/callback'
     | '/api/public/shop/mpesa/callback'
   fileRoutesById: FileRoutesById
@@ -225,9 +326,13 @@ export interface RootRouteChildren {
   DonateRoute: typeof DonateRoute
   FarmCalculatorRoute: typeof FarmCalculatorRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
+  AcademySlugRoute: typeof AcademySlugRoute
   GuestOrderOrderIdRoute: typeof GuestOrderOrderIdRoute
+  AcademyIndexRoute: typeof AcademyIndexRoute
+  AcademyVerifyCertIdRoute: typeof AcademyVerifyCertIdRoute
   ApiMpesaCallbackRoute: typeof ApiMpesaCallbackRoute
   ApiPublicMpesaCallbackRoute: typeof ApiPublicMpesaCallbackRoute
+  ApiPublicAcademyMpesaCallbackRoute: typeof ApiPublicAcademyMpesaCallbackRoute
   ApiPublicDonateMpesaCallbackRoute: typeof ApiPublicDonateMpesaCallbackRoute
   ApiPublicShopMpesaCallbackRoute: typeof ApiPublicShopMpesaCallbackRoute
 }
@@ -304,12 +409,47 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOrdersRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/academy/': {
+      id: '/academy/'
+      path: '/academy'
+      fullPath: '/academy/'
+      preLoaderRoute: typeof AcademyIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/academy/$slug': {
+      id: '/academy/$slug'
+      path: '/academy/$slug'
+      fullPath: '/academy/$slug'
+      preLoaderRoute: typeof AcademySlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/guest-order/$orderId': {
       id: '/guest-order/$orderId'
       path: '/guest-order/$orderId'
       fullPath: '/guest-order/$orderId'
       preLoaderRoute: typeof GuestOrderOrderIdRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_authenticated/academy/lecturer': {
+      id: '/_authenticated/academy/lecturer'
+      path: '/academy/lecturer'
+      fullPath: '/academy/lecturer'
+      preLoaderRoute: typeof AuthenticatedAcademyLecturerRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/academy/student': {
+      id: '/_authenticated/academy/student'
+      path: '/academy/student'
+      fullPath: '/academy/student'
+      preLoaderRoute: typeof AuthenticatedAcademyStudentRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/admin_/academy': {
+      id: '/_authenticated/admin_/academy'
+      path: '/admin/academy'
+      fullPath: '/admin/academy'
+      preLoaderRoute: typeof AuthenticatedAdminAcademyRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/orders/$orderId': {
       id: '/_authenticated/orders/$orderId'
@@ -318,6 +458,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOrdersOrderIdRouteImport
       parentRoute: typeof AuthenticatedOrdersRoute
     }
+    '/academy/verify/$certId': {
+      id: '/academy/verify/$certId'
+      path: '/academy/verify/$certId'
+      fullPath: '/academy/verify/$certId'
+      preLoaderRoute: typeof AcademyVerifyCertIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/mpesa/callback': {
       id: '/api/mpesa/callback'
       path: '/api/mpesa/callback'
@@ -325,11 +472,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiMpesaCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated/academy/classroom/$sessionId': {
+      id: '/_authenticated/academy/classroom/$sessionId'
+      path: '/academy/classroom/$sessionId'
+      fullPath: '/academy/classroom/$sessionId'
+      preLoaderRoute: typeof AuthenticatedAcademyClassroomSessionIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/api/public/mpesa/callback': {
       id: '/api/public/mpesa/callback'
       path: '/api/public/mpesa/callback'
       fullPath: '/api/public/mpesa/callback'
       preLoaderRoute: typeof ApiPublicMpesaCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/academy/mpesa/callback': {
+      id: '/api/public/academy/mpesa/callback'
+      path: '/api/public/academy/mpesa/callback'
+      fullPath: '/api/public/academy/mpesa/callback'
+      preLoaderRoute: typeof ApiPublicAcademyMpesaCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/donate/mpesa/callback': {
@@ -364,12 +525,21 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRoute
   AuthenticatedMembershipRoute: typeof AuthenticatedMembershipRoute
   AuthenticatedOrdersRoute: typeof AuthenticatedOrdersRouteWithChildren
+  AuthenticatedAcademyLecturerRoute: typeof AuthenticatedAcademyLecturerRoute
+  AuthenticatedAcademyStudentRoute: typeof AuthenticatedAcademyStudentRoute
+  AuthenticatedAdminAcademyRoute: typeof AuthenticatedAdminAcademyRoute
+  AuthenticatedAcademyClassroomSessionIdRoute: typeof AuthenticatedAcademyClassroomSessionIdRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAdminRoute: AuthenticatedAdminRoute,
   AuthenticatedMembershipRoute: AuthenticatedMembershipRoute,
   AuthenticatedOrdersRoute: AuthenticatedOrdersRouteWithChildren,
+  AuthenticatedAcademyLecturerRoute: AuthenticatedAcademyLecturerRoute,
+  AuthenticatedAcademyStudentRoute: AuthenticatedAcademyStudentRoute,
+  AuthenticatedAdminAcademyRoute: AuthenticatedAdminAcademyRoute,
+  AuthenticatedAcademyClassroomSessionIdRoute:
+    AuthenticatedAcademyClassroomSessionIdRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
@@ -383,9 +553,13 @@ const rootRouteChildren: RootRouteChildren = {
   DonateRoute: DonateRoute,
   FarmCalculatorRoute: FarmCalculatorRoute,
   ResetPasswordRoute: ResetPasswordRoute,
+  AcademySlugRoute: AcademySlugRoute,
   GuestOrderOrderIdRoute: GuestOrderOrderIdRoute,
+  AcademyIndexRoute: AcademyIndexRoute,
+  AcademyVerifyCertIdRoute: AcademyVerifyCertIdRoute,
   ApiMpesaCallbackRoute: ApiMpesaCallbackRoute,
   ApiPublicMpesaCallbackRoute: ApiPublicMpesaCallbackRoute,
+  ApiPublicAcademyMpesaCallbackRoute: ApiPublicAcademyMpesaCallbackRoute,
   ApiPublicDonateMpesaCallbackRoute: ApiPublicDonateMpesaCallbackRoute,
   ApiPublicShopMpesaCallbackRoute: ApiPublicShopMpesaCallbackRoute,
 }

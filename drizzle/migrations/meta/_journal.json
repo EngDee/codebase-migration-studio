@@ -197,6 +197,13 @@
       "when": 1796354493351,
       "tag": "0027_academy_workspace_and_treasury",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796431964243,
+      "tag": "0028_academy_student_timetable",
+      "breakpoints": true
     }
   ]
 }

@@ -2220,6 +2220,18 @@ export type Database = {
         }
         Returns: undefined
       }
+      academy_student_schedule: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          cohort_id: string
+          id: string
+          scheduled_end: string
+          scheduled_start: string
+          session_number: number
+          status: string
+          title: string
+        }[]
+      }
       academy_submit_crypto: {
         Args: { p_asset: string; p_enrollment: string; p_txid: string }
         Returns: Json
