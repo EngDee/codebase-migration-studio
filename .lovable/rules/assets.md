@@ -14,6 +14,11 @@ The full machine-readable catalog lives in this library's `design-system.json` (
 
 - `@/design-system/{slug}/assets/ccak-logo.png.asset.json` (png, R2 pointer)
 
+## Fonts
+
+- `@/design-system/{slug}/assets/fonts/Inter-variable.ttf` (ttf)
+- `@/design-system/{slug}/assets/fonts/Montserrat-variable.ttf` (ttf)
+
 ## Images
 
 - `@/design-system/{slug}/assets/president-signature.png.asset.json` (png, R2 pointer)
