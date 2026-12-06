@@ -1,0 +1,1 @@
+UPDATE public.academy_cohorts SET name = 'Cohort 2026-A: Export Readiness' WHERE name = 'Cohort在巴黎 2026-A: Export Readiness';

@@ -15,6 +15,7 @@ import { saleCatalogQuery } from "@/lib/shop/catalog-query";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Download, FileDown, ZoomIn } from "lucide-react";
 import { useAccount } from "@/hooks/use-account";
+import { academyCatalogQuery } from "@/lib/academy/queries";
 
 const TITLE = "CCAK — Coffee Champions Association of Kenya";
 const DESC =
@@ -87,7 +88,12 @@ export const Route = createFileRoute("/")({
     ],
     scripts: [{ type: "application/ld+json", children: JSON.stringify(jsonLd) }],
   }),
-  loader: ({ context }) => context.queryClient.ensureQueryData(saleCatalogQuery),
+  loader: async ({ context }) => {
+    await Promise.all([
+      context.queryClient.ensureQueryData(saleCatalogQuery),
+      context.queryClient.ensureQueryData(academyCatalogQuery),
+    ]);
+  },
   component: Index,
 });
 
@@ -140,13 +146,6 @@ const COUNTIES = [
 ];
 const TOTAL_MEMBERS = COUNTIES.reduce((s, c) => s + c.members, 0);
 
-const COURSES = [
-  ["Coffee production & agronomy", "Soil health, pruning cycles and cherry selection.", 80, 12],
-  ["Quality assurance & cupping", "Grading, defect detection and cup scoring.", 55, 9],
-  ["Cooperative governance", "Leadership, transparency and member relations.", 40, 8],
-  ["Export readiness", "Documentation, logistics and buyer relations.", 20, 10],
-] as const;
-
 
 const MODAL_COPY = {
   partner: { title: "Become a partner", sub: "Tell us about your organization and how you would like to work with CCAK." },
@@ -159,6 +158,7 @@ const CHERRY_COLORS = ["#2E7D32", "#C9A227", "#8B4513"];
 function Index() {
   const { data: account } = useAccount();
   const { data: catalog, refetch: refreshCatalog } = useSuspenseQuery(saleCatalogQuery);
+  const { data: academyCatalog } = useSuspenseQuery(academyCatalogQuery);
   const [memberDocs, setMemberDocs] = useState<CmsRecord[]>([]);
   const fetchMemberDocs = useServerFn(getMemberDocuments);
   const publicDownload = useServerFn(getPublicDocument);
@@ -390,17 +390,17 @@ function Index() {
               </div>
               <p className="section-note">Video lessons, assignments and quizzes lead to a verifiable CCAK certificate.</p>
             </div>
-            <ul className="course-grid">
-              {COURSES.map(([t, d, p, n]) => (
-                <li key={t} className="course-card">
-                  <h3>{t}</h3><p>{d}</p>
-                  <div className="course-track">
-                    <i style={{ ["--progress" as string]: `${p}%` }} role="img" aria-label={`${p}% complete`} />
-                  </div>
-                  <div className="course-meta">{n} lessons · Certificate</div>
-                </li>
-              ))}
-            </ul>
+            {academyCatalog.courses.length === 0 ? <p>No courses are currently published.</p> : <ul className="course-grid">
+              {academyCatalog.courses.map((course) => {
+                const openCohorts = academyCatalog.cohorts.filter((cohort) => cohort.course_id === course.id && cohort.status === "enrolling" && cohort.end_date >= new Date(now).toISOString().slice(0, 10)).length;
+                return <li key={course.id} className="course-card">
+                  <h3>{course.title}</h3><p>{course.summary}</p>
+                  <div className="course-meta">{course.level.replaceAll("_", " ")} · {course.duration_weeks} weeks · {course.price_kes === 0 ? "Free" : kes(course.price_kes)}</div>
+                  <div className="course-meta">{openCohorts} open {openCohorts === 1 ? "cohort" : "cohorts"}</div>
+                </li>;
+              })}
+            </ul>}
+            <Button asChild className="btn btn-forest"><Link to="/academy">Browse All Courses &amp; Register</Link></Button>
           </div>
         </section>
 

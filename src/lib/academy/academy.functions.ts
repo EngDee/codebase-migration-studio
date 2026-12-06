@@ -4,6 +4,11 @@ import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import { manageSchema, type Workspace } from './schema';
 import { canCheckPayment } from './rules';
 const uuid = z.object({id:z.string().uuid()});
+export const getAcademyNavigation = createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).handler(async({context})=>{
+  const assignments=await context.supabase.from('academy_lecturer_assignments').select('id').eq('lecturer_id',context.userId).limit(1);
+  if(assignments.error)throw new Error('Academy navigation could not be loaded.');
+  return {isLecturer:(assignments.data?.length??0)>0};
+});
 export const getAcademyCatalog = createServerFn({method:'GET'}).handler(async()=>{
   const { shopPublicClient } = await import('@/lib/shop/catalog.server');
   const db=shopPublicClient(process.env['SUPABASE_URL'],process.env['SUPABASE_PUBLISHABLE_KEY']);

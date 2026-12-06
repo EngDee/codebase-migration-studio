@@ -1,8 +1,10 @@
-## Current request — CCAK Coffee Academy LMS
-- [ ] Deploy protected courses, cohorts, enrolment, sessions, attendance and certificates.
-- [ ] Build course catalogue, student/lecturer classrooms and national-admin Academy editor.
-- [ ] Connect production-verified M-Pesa and existing treasury review; test permissions, attendance rules and certificates.
-- [ ] Verify desktop/mobile and authenticated Academy flows; report unavailable streaming or payment verification separately.
+## Current request — complete and connect CCAK Coffee Academy LMS
+- [ ] Seed three open enrolling cohorts, twelve Saturday timetabled classes and David Muigai Miringu's lead-instructor assignments.
+- [ ] Add My Learning and conditional Lecturer Portal links to member navigation.
+- [ ] Mount the existing Academy editor as the main admin Academy LMS tab while retaining `/admin/academy`.
+- [ ] Replace homepage demonstration courses with the live published Academy catalogue and open-cohort counts.
+- [ ] Add pure-rule and validation tests for attendance, heartbeat limits, classroom windows, verified payment access and editor schemas.
+- [ ] Run the complete test/build checks and browser-verify public, student, lecturer and admin flows; do not initiate real payments or fabricate attendance/certificates.
 
 ## Current request — CMS storefront and public content
 - [x] Connect active CMS products to member/guest checkout, trusted pricing, and delivery weights; trusted catalogue failures stop checkout and saved orders retain original totals.

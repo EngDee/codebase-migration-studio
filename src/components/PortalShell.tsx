@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { academyNavigationQuery } from "@/lib/academy/queries";
 import type { ReactNode } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import ccakLogo from "@/assets/ccak-logo.png.asset.json";
@@ -7,6 +8,7 @@ import ccakLogo from "@/assets/ccak-logo.png.asset.json";
 export function PortalShell({ children, isAdmin }: { children: ReactNode; isAdmin?: boolean }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const { data: academyNavigation } = useQuery(academyNavigationQuery);
   const signOut = async () => {
     await qc.cancelQueries();
     qc.clear();
@@ -23,6 +25,8 @@ export function PortalShell({ children, isAdmin }: { children: ReactNode; isAdmi
         <nav className="portal-nav">
           <Link to="/membership">My membership</Link>
           <Link to="/orders">My orders</Link>
+          <Link to="/academy/student">My Learning</Link>
+          {academyNavigation?.isLecturer && <Link to="/academy/lecturer">Lecturer Portal</Link>}
           <Link to="/farm-calculator">Farm calculator</Link>
           {isAdmin && <Link to="/admin">Admin</Link>}
           <button className="btn btn-ghost btn-compact" onClick={signOut}>Sign out</button>

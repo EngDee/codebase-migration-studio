@@ -204,6 +204,27 @@
       "when": 1796431964243,
       "tag": "0028_academy_student_timetable",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796526061238,
+      "tag": "0029_activate_academy_cohorts_and_timetables",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796526068393,
+      "tag": "0030_correct_export_cohort_name",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796526097965,
+      "tag": "0031_clear_placeholder_academy_audio",
+      "breakpoints": true
     }
   ]
 }

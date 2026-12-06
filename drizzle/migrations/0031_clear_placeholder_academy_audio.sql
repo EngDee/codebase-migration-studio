@@ -1,0 +1,1 @@
+UPDATE public.academy_sessions SET rural_audio_stream_url = NULL WHERE rural_audio_stream_url = 'https://coffeechampions.co.ke/academy/media/low-data-notice.opus';

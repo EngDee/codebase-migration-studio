@@ -7,6 +7,6 @@ export const Route=createFileRoute('/api/public/academy/mpesa/callback')({server
  const {supabaseAdmin}=await import('@/integrations/supabase/client.server');const r=await supabaseAdmin.from('academy_enrollments').select('*').eq('checkout_request_id',parsed.checkoutRequestId).maybeSingle();if(r.error)throw r.error;const e=r.data;if(!e||e.merchant_request_id!==parsed.merchantRequestId)return new Response(null,{status:404});
  if(e.payment_environment!==process.env['DARAJA_ENV']||!e.phone)return new Response(null,{status:409});
  if(parsed.success&&(!parsed.mpesaReceiptNumber||!callbackMatchesPayment(parsed,{...e,phone:e.phone})))return new Response(null,{status:409});
- const saved=await supabaseAdmin.rpc('academy_settle_payment',{p_enrollment:e.id,p_checkout:parsed.checkoutRequestId,p_environment:e.payment_environment,p_result:result,p_receipt:parsed.mpesaReceiptNumber??null});if(saved.error)throw saved.error;return Response.json({ResultCode:0,ResultDesc:'Accepted'});
+ const saved=await supabaseAdmin.rpc('academy_settle_payment',{p_enrollment:e.id,p_checkout:parsed.checkoutRequestId,p_environment:e.payment_environment,p_result:result,...(parsed.mpesaReceiptNumber?{p_receipt:parsed.mpesaReceiptNumber}:{})});if(saved.error)throw saved.error;return Response.json({ResultCode:0,ResultDesc:'Accepted'});
  }catch{return new Response(null,{status:503});}
 }}}});

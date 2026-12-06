@@ -2,7 +2,7 @@ import { AdminCryptoPayments } from "@/components/payments/AdminCryptoPayments";
 import { AdminPriceDashboard } from "@/components/coffee-calculator/AdminPriceDashboard";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
 import { PortalShell } from "@/components/PortalShell";
@@ -14,6 +14,7 @@ import { DarajaProductionCheck } from "@/components/DarajaProductionCheck";
 import { canRunSandboxCheck } from "@/lib/payments/sandbox-check";
 import { ShopDeliveryQuotes } from "@/components/ShopDeliveryQuotes";
 import { CmsHub } from "@/features/cms/CmsHub";
+import { AcademyWorkspace } from "@/features/academy/workspace";
 
 export const Route = createFileRoute("/_authenticated/admin")({
   beforeLoad: async ({ context }) => {
@@ -34,7 +35,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
   component: Admin,
 });
 
-type Tab = "members" | "inquiries" | "newsletter" | "payments" | "shipping" | "farm-prices" | "crypto" | "cms";
+type Tab = "members" | "inquiries" | "newsletter" | "payments" | "shipping" | "farm-prices" | "crypto" | "cms" | "academy";
 
 function Admin() {
   const [tab, setTab] = useState<Tab>("members");
@@ -85,6 +86,7 @@ function Admin() {
         <button className={tab === "farm-prices" ? "on" : ""} onClick={() => setTab("farm-prices")}>Farm prices</button>
         {canTestPayments && <button className={tab === "crypto" ? "on" : ""} onClick={() => setTab("crypto")}>Crypto payments</button>}
         {canTestPayments && <button className={tab === "cms" ? "on" : ""} onClick={() => setTab("cms")}>Website content</button>}
+        {canTestPayments && <button className={tab === "academy" ? "on" : ""} onClick={() => setTab("academy")}>Academy LMS</button>}
       </div>
 
       {tab === "payments" && canTestPayments && <><DarajaProductionCheck /><DarajaSandboxCheck /></>}
@@ -92,6 +94,7 @@ function Admin() {
       {tab === "farm-prices" && <AdminPriceDashboard />}
       {tab === "crypto" && canTestPayments && <AdminCryptoPayments />}
       {tab === "cms" && canTestPayments && <CmsHub />}
+      {tab === "academy" && canTestPayments && <Suspense fallback={<p role="status">Loading Academy management…</p>}><AcademyWorkspace admin /></Suspense>}
 
       {tab === "members" && (
         <>

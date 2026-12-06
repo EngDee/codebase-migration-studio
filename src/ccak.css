@@ -273,11 +273,12 @@ header.scrolled .nav-toggle{color:var(--coffee-deep);}
 .academy .section-note{color:rgba(248,245,240,0.65);}
 .course-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:44px;}
 .course-card{background:rgba(248,245,240,0.05);border:1px solid rgba(248,245,240,0.12);padding:24px 20px;border-radius:3px;}
-.course-card h4{color:var(--white);font-size:15px;margin-bottom:10px;}
+.course-card h3,.course-card h4{color:var(--white);font-size:15px;margin-bottom:10px;}
 .course-card p{font-size:12.5px;color:rgba(248,245,240,0.6);margin-bottom:16px;}
 .course-track{height:4px;background:rgba(248,245,240,0.14);border-radius:4px;overflow:hidden;margin-bottom:8px;}
 .course-track i{display:block;height:100%;width:var(--progress,0%);background:var(--gold);}
-.course-meta{font-size:11px;color:rgba(248,245,240,0.5);}
+.course-meta{font-size:11px;color:rgba(248,245,240,0.75);}
+.academy .btn-forest{margin-top:24px;}
 
 /* -------------------------------------------------------------------------
    12. Marketplace
