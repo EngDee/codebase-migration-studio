@@ -12,3 +12,8 @@ export { MembershipDocuments } from "./components/membership/MembershipDocuments
 export type { MembershipDocumentsProps } from "./components/membership/MembershipDocuments"
 export { Button } from "./components/ui/button"
 export { Constants } from "./integrations/supabase/types"
+
+export { AcademyStudent } from "./features/academy/student"
+export type { AcademyStudentProps } from "./features/academy/student"
+export { AcademyWorkspace } from "./features/academy/workspace"
+export type { AcademyWorkspaceProps } from "./features/academy/workspace"

@@ -1,10 +1,10 @@
-## Current request — complete and connect CCAK Coffee Academy LMS
-- [ ] Seed three open enrolling cohorts, twelve Saturday timetabled classes and David Muigai Miringu's lead-instructor assignments.
-- [ ] Add My Learning and conditional Lecturer Portal links to member navigation.
-- [ ] Mount the existing Academy editor as the main admin Academy LMS tab while retaining `/admin/academy`.
-- [ ] Replace homepage demonstration courses with the live published Academy catalogue and open-cohort counts.
-- [ ] Add pure-rule and validation tests for attendance, heartbeat limits, classroom windows, verified payment access and editor schemas.
-- [ ] Run the complete test/build checks and browser-verify public, student, lecturer and admin flows; do not initiate real payments or fabricate attendance/certificates.
+## Current request — final LMS pass
+- [x] Inspect live Academy data, permissions, payment and certification functions; open David's student, lecturer and admin portals.
+- [x] Fix attendance refresh, strict certification eligibility, safe confirmed-failure payment retries and session date editing.
+- [x] Verify public/student/lecturer/admin paths, real unchanged session save/readback, member classroom/heartbeat/certificate/admin denial, and desktop/mobile catalogue without fake payments or attendance.
+- [x] All 151 tests pass; latest build OK; independent review findings corrected. Commit the verified changes.
+- [ ] Resolve three simultaneous Saturday courses assigned to David: waiting for owner choice of separate time slots or additional instructors.
+- [ ] Real paid learner enrolment/classroom/audio/certificate acceptance: waits for an authorised enrolment/payment, live instructional session and real lecture media. No real payment, attendance or certificate was fabricated; existing slides are starter title cards, not full teaching materials.
 
 ## Current request — CMS storefront and public content
 - [x] Connect active CMS products to member/guest checkout, trusted pricing, and delivery weights; trusted catalogue failures stop checkout and saved orders retain original totals.
@@ -102,5 +102,5 @@
 
 Later stages outside the completed form activation: full registration wizard, card downloads/QR display, announcements and report-export interfaces.
 ## Pending
-- Academy virtual classes (courses, lecturers, attendance only; no lecturer pay) — next build
+- Academy final live acceptance — see final LMS pass above; no lecturer pay
 - Monero (XMR) wallet — waiting for address

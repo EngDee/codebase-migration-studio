@@ -225,6 +225,13 @@
       "when": 1796526097965,
       "tag": "0031_clear_placeholder_academy_audio",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796882904479,
+      "tag": "0032_academy_final_attendance_and_retry_guards",
+      "breakpoints": true
     }
   ]
 }

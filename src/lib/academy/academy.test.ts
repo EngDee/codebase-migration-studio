@@ -53,7 +53,7 @@ describe('attendance and certification', () => {
   });
 
   it('rejects certification at 79.99% attendance', () => {
-    expect(attendanceRate(5_759, 7_200)).toBe(79.99);
+    expect(attendanceRate(5_759.28, 7_200)).toBe(79.99);
     expect(certificateEligible(79.99, true, true)).toBe(false);
   });
 
@@ -121,5 +121,21 @@ describe('Academy editor schemas', () => {
     expect(sessionSchema.safeParse(validSession).success).toBe(true);
     expect(sessionSchema.safeParse({ ...validSession, slides_manifest: [{ title: 'Unsafe', url: 'http://example.com/slide.svg' }] }).success).toBe(false);
     expect(sessionSchema.safeParse({ ...validSession, scheduled_end: START }).success).toBe(false);
+  });
+});
+
+describe('final LMS eligibility guards', () => {
+  it('never rounds attendance below the threshold up to certification', () => {
+    expect(attendanceRate(5_759.99, 7_200)).toBe(79.99);
+    expect(certificateEligible(attendanceRate(5_759.99, 7_200), true, true)).toBe(false);
+  });
+  it('requires a completed cohort and authorised access for certificates', () => {
+    expect(certificateEligible(100, false, true)).toBe(false);
+    expect(certificateEligible(100, true, false)).toBe(false);
+    expect(certificateEligible(NaN, true, true)).toBe(false);
+  });
+  it('denies learning access to a dropped paid enrolment', () => {
+    expect(paidAccess({...verifiedPayment, status:'dropped'})).toBe(false);
+    expect(paidAccess({...verifiedPayment, status:'active'})).toBe(true);
   });
 });

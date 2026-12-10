@@ -543,7 +543,7 @@
       "examples": [
         {
           "label": "Administrator delivery workspace",
-          "code": "\u003cShopDeliveryQuotes aria-label=\"Delivery approvals\" /\u003e"
+          "code": "<ShopDeliveryQuotes aria-label=\"Delivery approvals\" />"
         }
       ],
       "antipatterns": [
@@ -591,7 +591,7 @@
       "examples": [
         {
           "label": "Membership payment acknowledgement",
-          "code": "\u003cContributionReceipt payment={payment} fullName={member.full_name} membershipCode={member.member_no} /\u003e"
+          "code": "<ContributionReceipt payment={payment} fullName={member.full_name} membershipCode={member.member_no} />"
         }
       ],
       "antipatterns": [
@@ -684,7 +684,7 @@
       "examples": [
         {
           "label": "Approved member's documents",
-          "code": "\u003cMembershipDocuments payment={payment} cardProps={cardDetails} cardUnlocked={digitalCardUnlocked} /\u003e"
+          "code": "<MembershipDocuments payment={payment} cardProps={cardDetails} cardUnlocked={digitalCardUnlocked} />"
         }
       ],
       "antipatterns": [
@@ -995,7 +995,18 @@
     {
       "name": "AcademyStudent",
       "file": "src/features/academy/student",
-      "import_path": ""
+      "import_path": "",
+      "usage": "Use for the signed-in learner dashboard with verified payment access, class timetable and completion certificates. Attendance reflects completed sessions.",
+      "examples": [
+        {
+          "label": "Learner dashboard",
+          "code": "<AcademyStudent />"
+        }
+      ],
+      "antipatterns": [
+        "Do not imply a pending or sandbox payment grants classroom access.",
+        "Do not issue certificates for dropped enrolments or incomplete cohorts."
+      ]
     },
     {
       "name": "AcademyVerify",
@@ -1019,6 +1030,21 @@
           "type": "boolean",
           "required": true
         }
+      ],
+      "usage": "Use for national Academy administration or assigned lecturer cohort management. Database permissions independently enforce every edit.",
+      "examples": [
+        {
+          "label": "National Academy editor",
+          "code": "<AcademyWorkspace admin={true} />"
+        },
+        {
+          "label": "Assigned lecturer workspace",
+          "code": "<AcademyWorkspace admin={false} />"
+        }
+      ],
+      "antipatterns": [
+        "Do not use the admin prop as an authorization mechanism.",
+        "Do not convert session dates using a fixed browser timezone."
       ]
     },
     {
