@@ -25,4 +25,15 @@
     <changefreq>yearly</changefreq>
     <priority>0.4</priority>
   </url>
+  <url><loc>https://coffeechampions.co.ke/about</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/leadership</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/programs</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/documents</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/gallery</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/shop</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/counties</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/news</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/contact</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/partner</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://coffeechampions.co.ke/academy</loc><changefreq>weekly</changefreq></url>
 </urlset>

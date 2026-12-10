@@ -1,3 +1,9 @@
+## Current request — institutional website and complete CMS control
+- [ ] Expand CMS controls for homepage, About, page introductions, navigation, impact, testimonials, counties and institutional references; preserve secure editing and deliberate blank/hide choices.
+- [ ] Build dedicated About, Leadership, Programs, Documents, Gallery, Shop, Counties, News, Contact and Partnership pages; streamline the homepage and upgrade visible CTA styling.
+- [ ] Seed owner-stated institutional copy and preserve previous demonstration content as unpublished editable drafts, without invented achievements or appointments.
+- [ ] Verify CMS save/readback, public navigation, cart, document access, desktop/mobile appearance and regression tests; record architecture and commit.
+
 ## Current request — final LMS pass
 - [x] Inspect live Academy data, permissions, payment and certification functions; open David's student, lecturer and admin portals.
 - [x] Fix attendance refresh, strict certification eligibility, safe confirmed-failure payment retries and session date editing.

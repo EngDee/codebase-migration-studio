@@ -85,7 +85,7 @@ function Admin() {
         {canTestPayments && <Button variant="ghost" className={tab === "shipping" ? "on" : ""} onClick={() => setTab("shipping")}>Delivery quotes</Button>}
         <button className={tab === "farm-prices" ? "on" : ""} onClick={() => setTab("farm-prices")}>Farm prices</button>
         {canTestPayments && <button className={tab === "crypto" ? "on" : ""} onClick={() => setTab("crypto")}>Crypto payments</button>}
-        {canTestPayments && <button className={tab === "cms" ? "on" : ""} onClick={() => setTab("cms")}>Website content</button>}
+        {canTestPayments && <button className={tab === "cms" ? "on" : ""} onClick={() => setTab("cms")}>Website CMS</button>}
         {canTestPayments && <button className={tab === "academy" ? "on" : ""} onClick={() => setTab("academy")}>Academy LMS</button>}
       </div>
 

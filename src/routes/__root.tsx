@@ -4,6 +4,7 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
@@ -12,6 +13,7 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { WebsiteFrame } from "@/features/website/site";
 import { ShopCartProvider } from "@/components/ShopCart";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -120,6 +122,8 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+  const pathname = useRouterState({select:state=>state.location.pathname});
+  const websitePage = ["/","/about","/leadership","/programs","/gallery","/counties","/documents","/shop","/contact","/partner","/news"].includes(pathname);
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
@@ -133,7 +137,7 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <ShopCartProvider><Outlet /></ShopCartProvider>
+      <ShopCartProvider>{websitePage ? <WebsiteFrame><Outlet /></WebsiteFrame> : <Outlet />}</ShopCartProvider>
     </QueryClientProvider>
   );
 }
