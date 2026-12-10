@@ -3,7 +3,7 @@
 - [x] Fix attendance refresh, strict certification eligibility, safe confirmed-failure payment retries and session date editing.
 - [x] Verify public/student/lecturer/admin paths, real unchanged session save/readback, member classroom/heartbeat/certificate/admin denial, and desktop/mobile catalogue without fake payments or attendance.
 - [x] All 151 tests pass; latest build OK; independent review findings corrected. Commit the verified changes.
-- [ ] Resolve three simultaneous Saturday courses assigned to David: waiting for owner choice of separate time slots or additional instructors.
+- [x] Separate all twelve Saturday classes: agronomy 09:00–11:00, export 12:00–14:00, processing 15:00–17:00 EAT. Eight sessions updated; all dates/durations preserved; zero instructor overlaps; admin and lecturer displays/browser editors verified.
 - [ ] Real paid learner enrolment/classroom/audio/certificate acceptance: waits for an authorised enrolment/payment, live instructional session and real lecture media. No real payment, attendance or certificate was fabricated; existing slides are starter title cards, not full teaching materials.
 
 ## Current request — CMS storefront and public content
