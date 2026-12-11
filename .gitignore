@@ -16,11 +16,22 @@ dist-ssr
 .nitro
 *.local
 
-# Local-only overrides. The project .env is tracked so the deployment
-# builder always receives the public database connection configuration.
-# Never put a service-role key in .env.
-.env.local
-.env.*.local
+# Secrets — never commit real environment files
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Python / GrantPilot backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+grantpilot-ai/backend/storage_data/
 
 # Wrangler / Cloudflare
 .wrangler/
