@@ -1,0 +1,52 @@
+from datetime import datetime
+from pydantic import BaseModel, EmailStr, Field
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8)
+    full_name: str | None = None
+    organisation_name: str = Field(min_length=1, max_length=255)
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    organisation_id: str
+    user_id: str
+
+
+class StartupProfileIn(BaseModel):
+    company_name: str = Field(min_length=1, max_length=255)
+    country: str | None = None
+    sector: str | None = None
+    stage: str | None = None
+    summary: str | None = None
+
+
+class StartupProfileOut(StartupProfileIn):
+    id: str
+    organisation_id: str
+    updated_at: datetime | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class OpportunityOut(BaseModel):
+    id: str
+    title: str
+    funder: str | None = None
+    source_url: str | None = None
+    opportunity_type: str
+    deadline: datetime | None = None
+    summary: str | None = None
+    verification_status: str
+
+    class Config:
+        from_attributes = True

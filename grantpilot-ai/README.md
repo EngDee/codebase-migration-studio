@@ -7,25 +7,28 @@ Standalone development workspace for GrantPilot AI. This project is intentionall
 - Do not add GrantPilot links to the CCAK navigation.
 - Do not modify the existing site's authentication, database schema, or deployment configuration.
 - Do not merge this work into `main` until the owner explicitly approves integration.
+- Do not reuse CCAK credentials. GrantPilot uses its own backend and database.
 
-## Current stage
-Frontend foundation only. The interface uses clearly labelled illustrative demo records. It does not yet connect to a live grant database, AI model, email account, startup records, or submission portals.
+## Layout
+- `src/` — React/Vite frontend preview
+- `backend/` — FastAPI multi-tenant API (Issue #2)
+- `docs/` — ADR and security remediation notes
 
-## Run locally
+## Frontend
 ```bash
 npm install
 npm run dev
 ```
 
-## Planned build sequence
-1. Standalone user experience and navigation.
-2. Startup profiles and secure document handling.
-3. Verified opportunity ingestion with source URLs, deadlines, and provenance.
-4. Eligibility rules and explainable matching.
-5. Proposal drafting grounded only in founder-provided verified facts.
-6. Application pipeline, reminders, and follow-up preparation.
-7. Human approval gate for every external submission.
-8. Security review, tests, and deployment readiness.
+## Backend
+See [backend/README.md](backend/README.md).
+
+```bash
+cd backend && python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest -q
+uvicorn app.main:app --reload --port 8001
+```
 
 ## Safety and trust requirements
 - Never invent grants, deadlines, eligibility rules, or applicant facts.
