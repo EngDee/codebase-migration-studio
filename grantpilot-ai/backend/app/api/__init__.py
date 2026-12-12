@@ -1,7 +1,18 @@
 """HTTP routers for GrantPilot API v1."""
 from fastapi import APIRouter
 
-from app.api import agents, applications, auth, discovery, documents, health, opportunities, profile, saved
+from app.api import (
+    agents,
+    applications,
+    auth,
+    communications,
+    discovery,
+    documents,
+    health,
+    opportunities,
+    profile,
+    saved,
+)
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -13,3 +24,4 @@ api_router.include_router(documents.router)
 api_router.include_router(discovery.router)
 api_router.include_router(agents.router)
 api_router.include_router(applications.router)
+api_router.include_router(communications.router)

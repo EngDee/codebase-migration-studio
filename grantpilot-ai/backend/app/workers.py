@@ -1,4 +1,4 @@
-"""Celery app — discovery queue runs Grant Hunter (fixtures by default)."""
+"""Celery app — discovery + communications queues."""
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +21,7 @@ celery_app.conf.update(
     beat_schedule={
         "discovery-daily-fixtures": {
             "task": "app.workers.run_discovery",
-            "schedule": 86400.0,  # once per day; override in prod config
+            "schedule": 86400.0,
             "kwargs": {"use_fixtures": True},
         },
     },
@@ -49,4 +49,26 @@ def run_discovery(self, use_fixtures: bool = True) -> dict:
 
 @celery_app.task(name="app.workers.send_communication")
 def send_communication(payload: dict | None = None) -> dict:
-    return {"status": "not_implemented", "detail": "Communications land in slice 9"}
+    """Queue-friendly wrapper. Callers must still have consumed approval via API path.
+
+    Direct worker invocation without prior approval is rejected.
+    """
+    payload = payload or {}
+    if not payload.get("approval_already_consumed"):
+        return {
+            "status": "rejected",
+            "detail": "Communications worker requires API path that consumes approval token first",
+        }
+    from app.services.email import send_email
+
+    result = send_email(
+        to_addresses=list(payload.get("to_addresses") or []),
+        subject=str(payload.get("subject") or ""),
+        body_text=str(payload.get("body") or ""),
+        reply_to=payload.get("reply_to"),
+    )
+    return {
+        "status": "sent" if not result.dry_run else "dry_run",
+        "message_id": result.message_id,
+        "to": result.to_addresses,
+    }
