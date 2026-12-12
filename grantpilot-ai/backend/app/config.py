@@ -7,6 +7,9 @@ class Settings(BaseSettings):
     GRANTPILOT_DATABASE_URL: str = "sqlite+aiosqlite:///:memory:"
     GRANTPILOT_CORS_ORIGINS: str = "http://localhost:5173"
     GRANTPILOT_STORAGE_ROOT: str = "./storage_data"
+    GRANTPILOT_REDIS_URL: str = "redis://localhost:6379/0"
+    GRANTPILOT_SMTP_HOST: str = "localhost"
+    GRANTPILOT_SMTP_PORT: int = 1025
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
