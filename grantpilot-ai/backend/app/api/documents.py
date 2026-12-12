@@ -1,5 +1,5 @@
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from app import storage as storage_service
@@ -53,11 +53,22 @@ async def download_document(document_id: str, ctx: CurrentContext, db: DbSession
     doc = await db.get(Document, document_id)
     if not doc or doc.organisation_id != org_id:
         raise HTTPException(status_code=404, detail="Not found")
-    path = storage_service.resolve_storage_path(org_id, doc.storage_key)
+
+    opened = storage_service.open_download(
+        org_id,
+        doc.storage_key,
+        filename=doc.filename,
+        content_type=doc.content_type,
+    )
     await write_audit(db, "document.download", org_id, ctx["user_id"], document_id)
     await db.commit()
-    return FileResponse(
-        path,
-        filename=doc.filename,
-        media_type=doc.content_type or "application/octet-stream",
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{doc.filename}"',
+        "Content-Length": str(opened.size_bytes),
+    }
+    return StreamingResponse(
+        opened.body,
+        media_type=opened.content_type or "application/octet-stream",
+        headers=headers,
     )
