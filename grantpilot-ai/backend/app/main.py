@@ -1,15 +1,28 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db import get_db, init_db
-from app.models import AuditEvent, FundingOpportunity, Membership, Organisation, StartupProfile, User
+from app.models import (
+    AuditEvent,
+    Document,
+    FundingOpportunity,
+    Membership,
+    Organisation,
+    SavedOpportunity,
+    StartupProfile,
+    User,
+)
 from app.schemas import (
+    DocumentOut,
     LoginRequest,
     OpportunityOut,
     RegisterRequest,
+    SavedOpportunityIn,
+    SavedOpportunityOut,
     StartupProfileIn,
     StartupProfileOut,
     TokenResponse,
@@ -20,6 +33,7 @@ from app.security import (
     hash_password,
     verify_password,
 )
+from app import storage as storage_service
 
 settings = get_settings()
 
@@ -32,7 +46,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="GrantPilot AI API",
-    version="0.1.0",
+    version="0.2.0",
     description="Isolated multi-tenant backend. Not connected to CCAK.",
     lifespan=lifespan,
 )
@@ -46,13 +60,19 @@ app.add_middleware(
 )
 
 
-async def _audit(db: AsyncSession, action: str, org_id: str | None, user_id: str | None, detail: str | None = None):
+async def _audit(
+    db: AsyncSession,
+    action: str,
+    org_id: str | None,
+    user_id: str | None,
+    detail: str | None = None,
+):
     db.add(AuditEvent(organisation_id=org_id, user_id=user_id, action=action, detail=detail))
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "grantpilot-ai"}
+    return {"status": "ok", "service": "grantpilot-ai", "version": "0.2.0"}
 
 
 @app.post("/api/v1/auth/register", response_model=TokenResponse)
@@ -137,7 +157,6 @@ async def list_opportunities(
     ctx: dict = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
 ):
-    # Auth required; catalog is not tenant-owned but access is gated.
     result = await db.execute(select(FundingOpportunity).order_by(FundingOpportunity.title).limit(100))
     return list(result.scalars().all())
 
@@ -152,3 +171,130 @@ async def get_opportunity(
     if not opp:
         raise HTTPException(status_code=404, detail="Not found")
     return opp
+
+
+@app.get("/api/v1/saved-opportunities", response_model=list[SavedOpportunityOut])
+async def list_saved(
+    ctx: dict = Depends(get_current_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = ctx["organisation_id"]
+    result = await db.execute(
+        select(SavedOpportunity).where(SavedOpportunity.organisation_id == org_id)
+    )
+    rows = list(result.scalars().all())
+    out: list[SavedOpportunityOut] = []
+    for row in rows:
+        opp = await db.get(FundingOpportunity, row.opportunity_id)
+        item = SavedOpportunityOut.model_validate(row)
+        if opp:
+            item.opportunity = OpportunityOut.model_validate(opp)
+        out.append(item)
+    return out
+
+
+@app.post("/api/v1/saved-opportunities", response_model=SavedOpportunityOut)
+async def save_opportunity(
+    body: SavedOpportunityIn,
+    ctx: dict = Depends(get_current_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = ctx["organisation_id"]
+    opp = await db.get(FundingOpportunity, body.opportunity_id)
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+
+    existing = await db.execute(
+        select(SavedOpportunity).where(
+            SavedOpportunity.organisation_id == org_id,
+            SavedOpportunity.opportunity_id == body.opportunity_id,
+        )
+    )
+    row = existing.scalar_one_or_none()
+    if row:
+        row.status = body.status
+        row.notes = body.notes
+    else:
+        row = SavedOpportunity(
+            organisation_id=org_id,
+            opportunity_id=body.opportunity_id,
+            status=body.status,
+            notes=body.notes,
+        )
+        db.add(row)
+    await _audit(db, "saved_opportunity.upsert", org_id, ctx["user_id"], body.opportunity_id)
+    await db.commit()
+    await db.refresh(row)
+    out = SavedOpportunityOut.model_validate(row)
+    out.opportunity = OpportunityOut.model_validate(opp)
+    return out
+
+
+@app.delete("/api/v1/saved-opportunities/{saved_id}")
+async def delete_saved(
+    saved_id: str,
+    ctx: dict = Depends(get_current_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = ctx["organisation_id"]
+    row = await db.get(SavedOpportunity, saved_id)
+    if not row or row.organisation_id != org_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    await db.delete(row)
+    await _audit(db, "saved_opportunity.delete", org_id, ctx["user_id"], saved_id)
+    await db.commit()
+    return {"status": "deleted"}
+
+
+@app.get("/api/v1/documents", response_model=list[DocumentOut])
+async def list_documents(
+    ctx: dict = Depends(get_current_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = ctx["organisation_id"]
+    result = await db.execute(
+        select(Document).where(Document.organisation_id == org_id).order_by(Document.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+@app.post("/api/v1/documents", response_model=DocumentOut)
+async def upload_document(
+    ctx: dict = Depends(get_current_context),
+    db: AsyncSession = Depends(get_db),
+    file: UploadFile = File(...),
+    category: str = Form("other"),
+):
+    org_id = ctx["organisation_id"]
+    meta = await storage_service.save_upload(org_id, file, category=category)
+    doc = Document(
+        id=meta["id"],
+        organisation_id=org_id,
+        uploaded_by=ctx["user_id"],
+        filename=meta["filename"],
+        content_type=meta["content_type"],
+        category=meta["category"],
+        size_bytes=meta["size_bytes"],
+        storage_key=meta["storage_key"],
+    )
+    db.add(doc)
+    await _audit(db, "document.upload", org_id, ctx["user_id"], meta["filename"])
+    await db.commit()
+    await db.refresh(doc)
+    return doc
+
+
+@app.get("/api/v1/documents/{document_id}/download")
+async def download_document(
+    document_id: str,
+    ctx: dict = Depends(get_current_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = ctx["organisation_id"]
+    doc = await db.get(Document, document_id)
+    if not doc or doc.organisation_id != org_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    path = storage_service.resolve_storage_path(org_id, doc.storage_key)
+    await _audit(db, "document.download", org_id, ctx["user_id"], document_id)
+    await db.commit()
+    return FileResponse(path, filename=doc.filename, media_type=doc.content_type or "application/octet-stream")

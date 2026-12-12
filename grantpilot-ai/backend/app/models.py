@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import String, Text, DateTime, ForeignKey, UniqueConstraint, func
+from sqlalchemy import String, Text, DateTime, ForeignKey, UniqueConstraint, Integer, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db import Base
 
@@ -39,7 +39,7 @@ class Membership(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False)
-    role: Mapped[str] = mapped_column(String(32), nullable=False, default="founder")  # founder|member|admin
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="founder")
 
     user: Mapped["User"] = relationship(back_populates="memberships")
     organisation: Mapped["Organisation"] = relationship(back_populates="memberships")
@@ -65,7 +65,7 @@ class StartupProfile(Base):
 
 
 class FundingOpportunity(Base):
-    """Catalog of opportunities — not tenant-owned; read-only for founders in this phase."""
+    """Catalog of opportunities — not tenant-owned; read access is auth-gated."""
 
     __tablename__ = "funding_opportunities"
 
@@ -73,10 +73,42 @@ class FundingOpportunity(Base):
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     funder: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    opportunity_type: Mapped[str] = mapped_column(String(64), default="grant")  # grant|loan|equity|prize
+    opportunity_type: Mapped[str] = mapped_column(String(64), default="grant")
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     verification_status: Mapped[str] = mapped_column(String(32), default="unverified")
+
+
+class SavedOpportunity(Base):
+    """Per-organisation bookmark / pipeline item for an opportunity."""
+
+    __tablename__ = "saved_opportunities"
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "opportunity_id", name="uq_saved_opportunity"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
+    opportunity_id: Mapped[str] = mapped_column(String(36), ForeignKey("funding_opportunities.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), default="saved")  # saved|reviewing|applying|submitted|closed
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Document(Base):
+    """Tenant-scoped document metadata; bytes live under private storage root."""
+
+    __tablename__ = "documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
+    uploaded_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    category: Mapped[str] = mapped_column(String(64), default="other")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AuditEvent(Base):

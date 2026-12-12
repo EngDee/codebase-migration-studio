@@ -50,3 +50,35 @@ class OpportunityOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class SavedOpportunityIn(BaseModel):
+    opportunity_id: str
+    status: str = "saved"
+    notes: str | None = None
+
+
+class SavedOpportunityOut(BaseModel):
+    id: str
+    organisation_id: str
+    opportunity_id: str
+    status: str
+    notes: str | None = None
+    created_at: datetime | None = None
+    opportunity: OpportunityOut | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class DocumentOut(BaseModel):
+    id: str
+    organisation_id: str
+    filename: str
+    content_type: str | None = None
+    category: str
+    size_bytes: int
+    created_at: datetime | None = None
+
+    class Config:
+        from_attributes = True
