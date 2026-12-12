@@ -1,7 +1,9 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import String, Text, DateTime, ForeignKey, UniqueConstraint, Integer, func
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.db import Base
 
 
@@ -65,8 +67,6 @@ class StartupProfile(Base):
 
 
 class FundingOpportunity(Base):
-    """Catalog of opportunities — not tenant-owned; read access is auth-gated."""
-
     __tablename__ = "funding_opportunities"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -80,8 +80,6 @@ class FundingOpportunity(Base):
 
 
 class SavedOpportunity(Base):
-    """Per-organisation bookmark / pipeline item for an opportunity."""
-
     __tablename__ = "saved_opportunities"
     __table_args__ = (
         UniqueConstraint("organisation_id", "opportunity_id", name="uq_saved_opportunity"),
@@ -90,14 +88,12 @@ class SavedOpportunity(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
     opportunity_id: Mapped[str] = mapped_column(String(36), ForeignKey("funding_opportunities.id"), nullable=False)
-    status: Mapped[str] = mapped_column(String(64), default="saved")  # saved|reviewing|applying|submitted|closed
+    status: Mapped[str] = mapped_column(String(64), default="saved")
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Document(Base):
-    """Tenant-scoped document metadata; bytes live under private storage root."""
-
     __tablename__ = "documents"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -109,6 +105,48 @@ class Document(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Application(Base):
+    """Per-org application pipeline item with explicit state machine."""
+
+    __tablename__ = "applications"
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "opportunity_id", name="uq_application_org_opp"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
+    opportunity_id: Mapped[str] = mapped_column(String(36), ForeignKey("funding_opportunities.id"), nullable=False)
+    # discovered|eligibility|draft|pending_approval|approved|submitted|rejected
+    status: Mapped[str] = mapped_column(String(64), nullable=False, default="discovered")
+    eligibility_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    draft_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quality_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ApprovalToken(Base):
+    """Single-use (or time-bound) founder approval for external actions."""
+
+    __tablename__ = "approval_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    application_id: Mapped[str] = mapped_column(String(36), ForeignKey("applications.id"), nullable=False, index=True)
+    organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, default="external_submit")
+    # pending|approved|rejected|consumed|expired
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    requested_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AuditEvent(Base):
