@@ -1,0 +1,79 @@
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class ProfileSnapshot(BaseModel):
+    company_name: str
+    country: str | None = None
+    sector: str | None = None
+    stage: str | None = None
+    summary: str | None = None
+
+
+class OpportunitySnapshot(BaseModel):
+    id: str
+    title: str
+    funder: str | None = None
+    opportunity_type: str = "grant"
+    summary: str | None = None
+    source_url: str | None = None
+    verification_status: str = "unverified"
+
+
+class DocumentSnapshot(BaseModel):
+    filename: str
+    category: str = "other"
+
+
+class EligibilityCriterion(BaseModel):
+    id: str
+    label: str
+    status: Literal["matched", "unmatched", "unknown"]
+    profile_citation: str | None = None
+    opportunity_citation: str | None = None
+    note: str | None = None
+
+
+class EligibilityResult(BaseModel):
+    opportunity_id: str
+    instrument_type: str
+    overall_status: Literal["strong_fit", "partial_fit", "weak_fit", "insufficient_data"]
+    score: int = Field(ge=0, le=100)
+    criteria: list[EligibilityCriterion]
+    warnings: list[str] = Field(default_factory=list)
+    agent: str = "eligibility_analyst"
+    mode: str = "deterministic"
+
+
+class ProposalSection(BaseModel):
+    heading: str
+    body: str
+    sources_used: list[Literal["profile", "opportunity", "document"]]
+    gaps: list[str] = Field(default_factory=list)
+
+
+class ProposalDraft(BaseModel):
+    opportunity_id: str
+    title: str
+    sections: list[ProposalSection]
+    gaps_summary: list[str] = Field(default_factory=list)
+    instrument_type: str
+    agent: str = "proposal_writer"
+    mode: str = "deterministic"
+
+
+class QualityFlag(BaseModel):
+    severity: Literal["low", "medium", "high"]
+    code: str
+    message: str
+    excerpt: str | None = None
+
+
+class QualityReview(BaseModel):
+    opportunity_id: str
+    approved_for_pending: bool
+    risk_level: Literal["low", "medium", "high"]
+    flags: list[QualityFlag] = Field(default_factory=list)
+    agent: str = "quality_officer"
+    mode: str = "deterministic"

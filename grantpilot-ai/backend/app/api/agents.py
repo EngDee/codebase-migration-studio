@@ -1,0 +1,115 @@
+"""Agent endpoints — eligibility, proposal draft, quality review."""
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.agents.eligibility import assess_eligibility
+from app.agents.proposal import draft_proposal
+from app.agents.quality import review_draft
+from app.agents.schemas import (
+    DocumentSnapshot,
+    EligibilityResult,
+    OpportunitySnapshot,
+    ProfileSnapshot,
+    ProposalDraft,
+    QualityReview,
+)
+from app.deps import CurrentContext, DbSession, write_audit
+from app.models import Document, FundingOpportunity, StartupProfile
+
+router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
+
+
+class OpportunityRequest(BaseModel):
+    opportunity_id: str = Field(min_length=1)
+
+
+class ProposalRequest(BaseModel):
+    opportunity_id: str = Field(min_length=1)
+
+
+class QualityRequest(BaseModel):
+    draft: ProposalDraft
+
+
+async def _load_profile(db, org_id: str) -> StartupProfile:
+    result = await db.execute(select(StartupProfile).where(StartupProfile.organisation_id == org_id))
+    profile = result.scalar_one_or_none()
+    if not profile:
+        raise HTTPException(status_code=400, detail="Save a startup profile before running agents")
+    return profile
+
+
+async def _load_opportunity(db, opportunity_id: str) -> FundingOpportunity:
+    opp = await db.get(FundingOpportunity, opportunity_id)
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    return opp
+
+
+def _profile_snap(p: StartupProfile) -> ProfileSnapshot:
+    return ProfileSnapshot(
+        company_name=p.company_name,
+        country=p.country,
+        sector=p.sector,
+        stage=p.stage,
+        summary=p.summary,
+    )
+
+
+def _opp_snap(o: FundingOpportunity) -> OpportunitySnapshot:
+    return OpportunitySnapshot(
+        id=o.id,
+        title=o.title,
+        funder=o.funder,
+        opportunity_type=o.opportunity_type,
+        summary=o.summary,
+        source_url=o.source_url,
+        verification_status=o.verification_status,
+    )
+
+
+@router.post("/eligibility", response_model=EligibilityResult)
+async def run_eligibility(body: OpportunityRequest, ctx: CurrentContext, db: DbSession):
+    profile = await _load_profile(db, ctx["organisation_id"])
+    opp = await _load_opportunity(db, body.opportunity_id)
+    result = assess_eligibility(_profile_snap(profile), _opp_snap(opp))
+    await write_audit(
+        db,
+        "agent.eligibility",
+        ctx["organisation_id"],
+        ctx["user_id"],
+        f"{opp.id}:{result.overall_status}:{result.score}",
+    )
+    await db.commit()
+    return result
+
+
+@router.post("/proposal", response_model=ProposalDraft)
+async def run_proposal(body: ProposalRequest, ctx: CurrentContext, db: DbSession):
+    org_id = ctx["organisation_id"]
+    profile = await _load_profile(db, org_id)
+    opp = await _load_opportunity(db, body.opportunity_id)
+    docs_result = await db.execute(select(Document).where(Document.organisation_id == org_id))
+    docs = [
+        DocumentSnapshot(filename=d.filename, category=d.category)
+        for d in docs_result.scalars().all()
+    ]
+    draft = draft_proposal(_profile_snap(profile), _opp_snap(opp), docs)
+    await write_audit(db, "agent.proposal", org_id, ctx["user_id"], opp.id)
+    await db.commit()
+    return draft
+
+
+@router.post("/quality", response_model=QualityReview)
+async def run_quality(body: QualityRequest, ctx: CurrentContext, db: DbSession):
+    review = review_draft(body.draft)
+    await write_audit(
+        db,
+        "agent.quality",
+        ctx["organisation_id"],
+        ctx["user_id"],
+        f"pending={review.approved_for_pending};risk={review.risk_level}",
+    )
+    await db.commit()
+    return review
