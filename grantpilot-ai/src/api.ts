@@ -1,6 +1,53 @@
-/** GrantPilot API client — talks to isolated backend on :8001 by default. */
+/** GrantPilot API client — isolated backend (default :8001). */
 
 const API_BASE = import.meta.env.VITE_GRANTPILOT_API_URL || "http://localhost:8001";
+
+export type TokenResponse = {
+  access_token: string;
+  token_type: string;
+  organisation_id: string;
+  user_id: string;
+};
+
+export type Opportunity = {
+  id: string;
+  title: string;
+  funder: string | null;
+  source_url: string | null;
+  opportunity_type: string;
+  deadline: string | null;
+  summary: string | null;
+  verification_status: string;
+};
+
+export type SavedOpportunity = {
+  id: string;
+  organisation_id: string;
+  opportunity_id: string;
+  status: string;
+  notes: string | null;
+  opportunity?: Opportunity | null;
+};
+
+export type StartupProfile = {
+  id: string;
+  organisation_id: string;
+  company_name: string;
+  country: string | null;
+  sector: string | null;
+  stage: string | null;
+  summary: string | null;
+};
+
+export type DocumentMeta = {
+  id: string;
+  organisation_id: string;
+  filename: string;
+  content_type: string | null;
+  category: string;
+  size_bytes: number;
+  created_at?: string | null;
+};
 
 function token(): string | null {
   return localStorage.getItem("grantpilot_token");
@@ -12,6 +59,10 @@ export function setToken(t: string) {
 
 export function clearToken() {
   localStorage.removeItem("grantpilot_token");
+}
+
+export function hasToken(): boolean {
+  return Boolean(token());
 }
 
 async function request(path: string, options: RequestInit = {}) {
@@ -34,33 +85,42 @@ async function request(path: string, options: RequestInit = {}) {
 }
 
 export const api = {
+  baseUrl: API_BASE,
   health: () => request("/health"),
   register: (body: {
     email: string;
     password: string;
     organisation_name: string;
     full_name?: string;
-  }) => request("/api/v1/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  }) => request("/api/v1/auth/register", { method: "POST", body: JSON.stringify(body) }) as Promise<TokenResponse>,
   login: (email: string, password: string) =>
     request("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
-    }),
-  getProfile: () => request("/api/v1/profile"),
-  putProfile: (body: Record<string, unknown>) =>
-    request("/api/v1/profile", { method: "PUT", body: JSON.stringify(body) }),
-  listOpportunities: () => request("/api/v1/opportunities"),
-  listSaved: () => request("/api/v1/saved-opportunities"),
+    }) as Promise<TokenResponse>,
+  getProfile: () => request("/api/v1/profile") as Promise<StartupProfile | null>,
+  putProfile: (body: {
+    company_name: string;
+    country?: string | null;
+    sector?: string | null;
+    stage?: string | null;
+    summary?: string | null;
+  }) => request("/api/v1/profile", { method: "PUT", body: JSON.stringify(body) }) as Promise<StartupProfile>,
+  listOpportunities: () => request("/api/v1/opportunities") as Promise<Opportunity[]>,
+  listSaved: () => request("/api/v1/saved-opportunities") as Promise<SavedOpportunity[]>,
   saveOpportunity: (opportunity_id: string, status = "saved", notes?: string) =>
     request("/api/v1/saved-opportunities", {
       method: "POST",
       body: JSON.stringify({ opportunity_id, status, notes }),
-    }),
-  listDocuments: () => request("/api/v1/documents"),
+    }) as Promise<SavedOpportunity>,
+  deleteSaved: (saved_id: string) =>
+    request(`/api/v1/saved-opportunities/${saved_id}`, { method: "DELETE" }),
+  listDocuments: () => request("/api/v1/documents") as Promise<DocumentMeta[]>,
   uploadDocument: (file: File, category = "other") => {
     const form = new FormData();
     form.append("file", file);
     form.append("category", category);
-    return request("/api/v1/documents", { method: "POST", body: form });
+    return request("/api/v1/documents", { method: "POST", body: form }) as Promise<DocumentMeta>;
   },
+  downloadUrl: (documentId: string) => `${API_BASE}/api/v1/documents/${documentId}/download`,
 };
