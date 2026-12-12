@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "description": "Only these hosts may be used for live discovery. Fixture mode uses local files and ignores network.",
+  "sources": [
+    {
+      "id": "example-org-sample",
+      "name": "Example.org sample paths (dev documentation only)",
+      "host": "example.org",
+      "path_prefix": "/sample/",
+      "enabled": true,
+      "notes": "Not a real funder portal — used in fixtures and seed URLs only."
+    },
+    {
+      "id": "fixture-local",
+      "name": "Local fixture scheme",
+      "host": "fixtures.grantpilot.local",
+      "path_prefix": "/",
+      "enabled": true,
+      "notes": "Synthetic host for offline discovery tests; never resolved on the public internet."
+    }
+  ]
+}
