@@ -11,19 +11,12 @@ FUNDING_HINT = re.compile(
     r"\b(grant|funding|fund|call for|programme|program|tender|opportunity|award|fellowship)\b",
     re.I,
 )
-HREF_RE = re.search  # alias unused
 LINK_RE = re.compile(
     r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
     re.I | re.S,
 )
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.I | re.S)
-
-
-def _strip_tags(s: str) -> str:
-    return unescape(re.sub(r"<[^>]+>", " ", s)).strip()
-    # collapse whitespace
-    return re.sub(r"\s+", " ", _strip_tags.__wrapped__(s) if False else unescape(re.sub(r"<[^>]+>", " ", s))).strip()
 
 
 def clean_text(s: str) -> str:
@@ -36,11 +29,10 @@ def extract_candidates_from_html(html: str, page_url: str, *, max_items: int = 2
 
     Does not invent eligibility, amounts, or deadlines.
     """
+    from app.discovery.parser import parse_simple_html
+
     out: list[ExtractedOpportunity] = []
     seen: set[str] = set()
-
-    # Prefer structured data- attributes when present (fixture / well-formed pages)
-    from app.discovery.parser import parse_simple_html
 
     structured = parse_simple_html(html, page_url)
     for item in structured:
@@ -61,10 +53,8 @@ def extract_candidates_from_html(html: str, page_url: str, *, max_items: int = 2
             continue
         abs_url = urljoin(page_url, href)
         host = (urlparse(abs_url).hostname or "").lower()
-        # Stay on same host family to avoid following off-network ads
-        if host and page_host and not (host == page_host or host.endswith("." + page_host) or page_host.endswith("." + host)):
-            # allow subdomain of same registrable — simplified: require same host or parent
-            if page_host not in host and host not in page_host:
+        if host and page_host:
+            if host != page_host and not host.endswith("." + page_host) and not page_host.endswith("." + host):
                 continue
         key = f"{abs_url}|{text.lower()}"
         if key in seen:

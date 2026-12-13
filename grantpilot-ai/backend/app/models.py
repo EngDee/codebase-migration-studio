@@ -68,8 +68,6 @@ class StartupProfile(Base):
 
 
 class FundingSource(Base):
-    """Official / curated funding source registry (Phase 2)."""
-
     __tablename__ = "funding_sources"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -78,10 +76,10 @@ class FundingSource(Base):
     official_url: Mapped[str] = mapped_column(String(1000), nullable=False)
     host: Mapped[str] = mapped_column(String(255), nullable=False)
     path_prefix: Mapped[str] = mapped_column(String(512), default="/")
-    country_codes: Mapped[str | None] = mapped_column(String(255), nullable=True)  # CSV ISO
+    country_codes: Mapped[str | None] = mapped_column(String(255), nullable=True)
     geographic_coverage: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    categories: Mapped[str | None] = mapped_column(String(512), nullable=True)  # CSV
-    access_method: Mapped[str] = mapped_column(String(64), default="https_get")  # https_get | api | manual
+    categories: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    access_method: Mapped[str] = mapped_column(String(64), default="https_get")
     access_rules: Mapped[str | None] = mapped_column(Text, nullable=True)
     scan_frequency_hours: Mapped[int] = mapped_column(Integer, default=24)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -104,7 +102,6 @@ class FundingOpportunity(Base):
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     verification_status: Mapped[str] = mapped_column(String(32), default="unverified")
-    # Phase 2 enrichment
     source_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("funding_sources.id"), nullable=True)
     application_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     countries: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -117,7 +114,29 @@ class FundingOpportunity(Base):
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     evidence_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    status: Mapped[str] = mapped_column(String(32), default="active")  # active | expired | historical
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    verified_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verification_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ScanRun(Base):
+    __tablename__ = "scan_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False)  # fixtures | live
+    region: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sources_scanned: Mapped[int] = mapped_column(Integer, default=0)
+    sources_ok: Mapped[int] = mapped_column(Integer, default=0)
+    sources_failed: Mapped[int] = mapped_column(Integer, default=0)
+    opportunities_created: Mapped[int] = mapped_column(Integer, default=0)
+    opportunities_updated: Mapped[int] = mapped_column(Integer, default=0)
+    opportunities_skipped: Mapped[int] = mapped_column(Integer, default=0)
+    triggered_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="running")
 
 
 class SavedOpportunity(Base):
