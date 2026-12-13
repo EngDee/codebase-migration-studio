@@ -108,8 +108,6 @@ class Document(Base):
 
 
 class Application(Base):
-    """Per-org application pipeline item with explicit state machine."""
-
     __tablename__ = "applications"
     __table_args__ = (
         UniqueConstraint("organisation_id", "opportunity_id", name="uq_application_org_opp"),
@@ -118,7 +116,6 @@ class Application(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
     opportunity_id: Mapped[str] = mapped_column(String(36), ForeignKey("funding_opportunities.id"), nullable=False)
-    # discovered|eligibility|draft|pending_approval|approved|submitted|rejected
     status: Mapped[str] = mapped_column(String(64), nullable=False, default="discovered")
     eligibility_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     draft_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -131,8 +128,6 @@ class Application(Base):
 
 
 class ApprovalToken(Base):
-    """Single-use (or time-bound) founder approval for external actions."""
-
     __tablename__ = "approval_tokens"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -140,13 +135,32 @@ class ApprovalToken(Base):
     application_id: Mapped[str] = mapped_column(String(36), ForeignKey("applications.id"), nullable=False, index=True)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
     action: Mapped[str] = mapped_column(String(64), nullable=False, default="external_submit")
-    # pending|approved|rejected|consumed|expired
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     requested_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     decided_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PaymentEvent(Base):
+    """Idempotent ledger of provider webhook / callback events."""
+
+    __tablename__ = "payment_events"
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_event_id", name="uq_payment_provider_event"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)  # stripe|daraja|pesapal
+    provider_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), nullable=False, default="received")
+    amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AuditEvent(Base):
