@@ -33,6 +33,25 @@ export type MatchItem = {
   source_url: string | null;
 };
 
+export type EligibilityResult = {
+  opportunity_id: string;
+  instrument_type: string;
+  overall_status: string;
+  score: number;
+  criteria: {
+    id: string;
+    label: string;
+    status: string;
+    profile_citation?: string | null;
+    opportunity_citation?: string | null;
+    note?: string | null;
+  }[];
+  warnings: string[];
+  match_score?: number | null;
+  match_band?: string | null;
+  match_gaps?: string[];
+};
+
 export type SavedOpportunity = {
   id: string;
   organisation_id: string;
@@ -168,6 +187,11 @@ export const api = {
   listOpportunities: () => request("/api/v1/opportunities") as Promise<Opportunity[]>,
   listMatches: (minScore = 0) =>
     request(`/api/v1/matches?min_score=${minScore}`) as Promise<MatchItem[]>,
+  runEligibility: (opportunity_id: string) =>
+    request("/api/v1/agents/eligibility", {
+      method: "POST",
+      body: JSON.stringify({ opportunity_id }),
+    }) as Promise<EligibilityResult>,
   listSaved: () => request("/api/v1/saved-opportunities") as Promise<SavedOpportunity[]>,
   saveOpportunity: (opportunity_id: string, status = "saved", notes?: string) =>
     request("/api/v1/saved-opportunities", {
