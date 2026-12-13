@@ -1,8 +1,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, ArrowUpRight, Bell, Bookmark, BriefcaseBusiness, CircleHelp,
+  Activity, Bell, Bookmark, BriefcaseBusiness, CircleHelp,
   Compass, FileText, Globe2, LayoutDashboard, LogOut, Menu, Plus, Search,
-  Settings2, ShieldCheck, Sparkles, Target, UploadCloud, Users, X, ChevronDown,
+  Settings2, ShieldCheck, Sparkles, Target, UploadCloud, X, ChevronDown,
 } from "lucide-react";
 import {
   api,
@@ -15,12 +15,14 @@ import {
   type StartupProfile,
 } from "./api";
 import { AdminPanel } from "./AdminPanel";
+import { MatchesPanel } from "./MatchesPanel";
 
-type Tab = "Overview" | "Discover funding" | "My startup" | "Applications" | "Admin";
+type Tab = "Overview" | "Discover funding" | "Matches" | "My startup" | "Applications" | "Admin";
 
 const tabs: { label: Tab; icon: typeof LayoutDashboard }[] = [
   { label: "Overview", icon: LayoutDashboard },
   { label: "Discover funding", icon: Compass },
+  { label: "Matches", icon: Target },
   { label: "My startup", icon: BriefcaseBusiness },
   { label: "Applications", icon: FileText },
   { label: "Admin", icon: Settings2 },
@@ -230,7 +232,7 @@ function App() {
                 <div>
                   <div className="eyebrow">FUNDING INTELLIGENCE</div>
                   <h1>Discover opportunities</h1>
-                  <p>Catalog from the GrantPilot API. Sample rows are marked — never invent real calls in the UI.</p>
+                  <p>Catalog defaults to verified + sample. Unverified items stay in the admin verification queue.</p>
                 </div>
                 <button className="secondary-button" onClick={() => void loadWorkspace()} disabled={busy}>Refresh</button>
               </div>
@@ -256,10 +258,17 @@ function App() {
                   </article>
                 ))}
                 {!busy && filtered.length === 0 && (
-                  <div className="empty-state"><Search size={26} /><b>No opportunities yet</b><p>Run seed or discovery.</p></div>
+                  <div className="empty-state"><Search size={26} /><b>No opportunities yet</b><p>Run seed or discovery, then verify candidates.</p></div>
                 )}
               </div>
             </section>
+          )}
+
+          {tab === "Matches" && (
+            <MatchesPanel
+              onNotice={setNotice}
+              onSave={(id) => void toggleSaved(id)}
+            />
           )}
 
           {tab === "My startup" && (
@@ -268,7 +277,7 @@ function App() {
                 <div>
                   <div className="eyebrow">STARTUP PROFILE</div>
                   <h1>Your organisation</h1>
-                  <p>Saved to your tenant on the GrantPilot API.</p>
+                  <p>Country and sector drive Matches ranking and eligibility.</p>
                 </div>
                 <div className="profile-progress"><span>PROFILE</span><b>{profile ? "Saved" : "Draft"}</b></div>
               </div>
@@ -429,7 +438,7 @@ function Overview({
         <div>
           <div className="eyebrow">YOUR FUNDING COMMAND CENTRE</div>
           <h1>Good to have you here.</h1>
-          <p>Discover funding, keep your profile accurate, and stay on top of every opportunity.</p>
+          <p>Discover funding, match to your profile, assess eligibility, and track applications.</p>
         </div>
       </div>
       <div className="stats-grid">
@@ -438,10 +447,16 @@ function Overview({
         <div className="stat-card"><div className="stat-icon amber"><FileText size={18} /></div><small>DOCUMENTS</small><strong>{docCount}</strong></div>
         <div className="stat-card"><div className="stat-icon violet"><Bookmark size={18} /></div><small>SAVED</small><strong>{savedCount}</strong></div>
       </div>
-      <div className="steps-grid">
-        <button className="step-card" onClick={() => setTab("My startup")}><h3>Build profile</h3><span>Set up <ArrowUpRight size={15} /></span></button>
-        <button className="step-card" onClick={() => setTab("Discover funding")}><h3>Discover funding</h3><span>Explore <ArrowUpRight size={15} /></span></button>
-        <button className="step-card" onClick={() => setTab("Admin")}><h3>Admin CMS</h3><span>Keys & health <ArrowUpRight size={15} /></span></button>
+      <div className="action-row" style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 16 }}>
+        <button className="primary-button" type="button" onClick={() => setTab("Matches")}>
+          <Target size={16} /> View matches
+        </button>
+        <button className="secondary-button" type="button" onClick={() => setTab("Discover funding")}>
+          <Compass size={16} /> Discover funding
+        </button>
+        <button className="secondary-button" type="button" onClick={() => setTab("My startup")}>
+          Complete profile
+        </button>
       </div>
     </section>
   );
