@@ -1,14 +1,14 @@
 {
-  "version": 1,
-  "description": "Only these hosts may be used for live discovery. Fixture mode uses local files and ignores network.",
+  "version": 2,
+  "description": "Only these hosts/path prefixes may be fetched for live discovery. Opportunities remain unverified until human review.",
   "sources": [
     {
       "id": "example-org-sample",
-      "name": "Example.org sample paths (dev documentation only)",
+      "name": "Example.org sample paths (fixtures/dev)",
       "host": "example.org",
       "path_prefix": "/sample/",
       "enabled": true,
-      "notes": "Not a real funder portal — used in fixtures and seed URLs only."
+      "region": "test"
     },
     {
       "id": "fixture-local",
@@ -16,7 +16,119 @@
       "host": "fixtures.grantpilot.local",
       "path_prefix": "/",
       "enabled": true,
-      "notes": "Synthetic host for offline discovery tests; never resolved on the public internet."
+      "region": "test"
+    },
+    {
+      "id": "grants-gov",
+      "name": "US Grants.gov",
+      "host": "www.grants.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    },
+    {
+      "id": "grants-gov-apex",
+      "name": "US Grants.gov (apex)",
+      "host": "grants.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    },
+    {
+      "id": "ec-europa",
+      "name": "European Commission",
+      "host": "ec.europa.eu",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "europe"
+    },
+    {
+      "id": "funding-tenders-eu",
+      "name": "EU Funding & Tenders Portal",
+      "host": "ec.europa.eu",
+      "path_prefix": "/info/funding-tenders",
+      "enabled": true,
+      "region": "europe"
+    },
+    {
+      "id": "worldbank",
+      "name": "World Bank",
+      "host": "www.worldbank.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "global"
+    },
+    {
+      "id": "afdb",
+      "name": "African Development Bank",
+      "host": "www.afdb.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "africa"
+    },
+    {
+      "id": "undp",
+      "name": "UNDP",
+      "host": "www.undp.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "global"
+    },
+    {
+      "id": "usaid",
+      "name": "USAID",
+      "host": "www.usaid.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    },
+    {
+      "id": "gov-uk",
+      "name": "GOV.UK",
+      "host": "www.gov.uk",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "europe"
+    },
+    {
+      "id": "innovation-canada",
+      "name": "Innovation Canada",
+      "host": "innovation.ised-isde.canada.ca",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    },
+    {
+      "id": "unido",
+      "name": "UNIDO",
+      "host": "www.unido.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "global"
+    },
+    {
+      "id": "ifc",
+      "name": "IFC",
+      "host": "www.ifc.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "global"
+    },
+    {
+      "id": "adb",
+      "name": "Asian Development Bank",
+      "host": "www.adb.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "asia"
+    },
+    {
+      "id": "giz",
+      "name": "GIZ",
+      "host": "www.giz.de",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "europe"
     }
   ]
 }
