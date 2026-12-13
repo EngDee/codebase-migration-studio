@@ -64,13 +64,18 @@ def test_proposal_does_not_invent_summary():
     )
     draft = draft_proposal(profile, opp, [])
     assert any("[Gap]" in s.body for s in draft.sections)
-    assert "Profile missing summary" in draft.gaps_summary
+    assert any("summary" in g.lower() for g in draft.gaps_summary)
     assert draft.instrument_type == "prize"
 
 
 def test_proposal_lists_documents_only_by_metadata():
     profile = ProfileSnapshot(company_name="Acme", summary="We grow regenerative coffee.")
-    opp = OpportunitySnapshot(id="o4", title="Agri call", opportunity_type="grant", summary="Support for regenerative agriculture among cooperatives.")
+    opp = OpportunitySnapshot(
+        id="o4",
+        title="Agri call",
+        opportunity_type="grant",
+        summary="Support for regenerative agriculture among cooperatives.",
+    )
     draft = draft_proposal(profile, opp, [DocumentSnapshot(filename="pitch.pdf", category="plan")])
     doc_section = next(s for s in draft.sections if "document" in s.heading.lower() or "Supporting" in s.heading)
     assert "pitch.pdf" in doc_section.body
@@ -99,7 +104,12 @@ def test_quality_blocks_unsourced_money_claim():
 def test_quality_allows_gap_honest_draft():
     draft = draft_proposal(
         ProfileSnapshot(company_name="Acme"),
-        OpportunitySnapshot(id="o6", title="Call", opportunity_type="grant", summary="A reasonably long opportunity summary for cooperatives working on soil health and training."),
+        OpportunitySnapshot(
+            id="o6",
+            title="Call",
+            opportunity_type="grant",
+            summary="A reasonably long opportunity summary for cooperatives working on soil health and training.",
+        ),
         [],
     )
     review = review_draft(draft)

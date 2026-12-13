@@ -23,6 +23,15 @@ TRANSITIONS: dict[str, set[str]] = {
 EXTERNAL_ACTIONS = frozenset({"external_submit", "send_funder_email"})
 
 
+def _as_utc(dt: datetime | None) -> datetime | None:
+    """Normalize SQLite-naive timestamps for comparison with aware UTC now()."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def assert_transition(current: str, target: str) -> None:
     allowed = TRANSITIONS.get(current, set())
     if target not in allowed:
@@ -127,7 +136,8 @@ async def decide_approval(
     if row.status != "pending":
         raise HTTPException(status_code=400, detail=f"Token already {row.status}")
 
-    if row.expires_at and row.expires_at < datetime.now(timezone.utc):
+    expires = _as_utc(row.expires_at)
+    if expires and expires < datetime.now(timezone.utc):
         row.status = "expired"
         raise HTTPException(status_code=400, detail="Approval token expired")
 
@@ -181,7 +191,8 @@ async def consume_approval_for_external_action(
             detail="No approved token for this external action",
         )
 
-    if token.expires_at and token.expires_at < datetime.now(timezone.utc):
+    expires = _as_utc(token.expires_at)
+    if expires and expires < datetime.now(timezone.utc):
         token.status = "expired"
         raise HTTPException(status_code=403, detail="Approval token expired")
 

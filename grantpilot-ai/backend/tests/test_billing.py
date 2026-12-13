@@ -15,7 +15,6 @@ from app.main import app
 
 @pytest_asyncio.fixture(autouse=True)
 async def prepare_db(monkeypatch):
-    # Force dry-run billing + test webhook secret
     monkeypatch.setenv("GRANTPILOT_BILLING_DRY_RUN", "true")
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test_secret")
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_dummy")
@@ -54,7 +53,13 @@ async def test_stripe_webhook_idempotent():
         body = {
             "id": "evt_idem_1",
             "type": "checkout.session.completed",
-            "data": {"object": {"amount_total": 1500, "currency": "usd", "metadata": {"organisation_id": "org-x"}}},
+            "data": {
+                "object": {
+                    "amount_total": 1500,
+                    "currency": "usd",
+                    "metadata": {"organisation_id": "org-x"},
+                }
+            },
         }
         payload = json.dumps(body).encode()
         sig = _sign(payload)
@@ -113,10 +118,12 @@ async def test_checkout_and_health_dry_run():
         assert pesa.status_code == 200
         assert pesa.json()["mode"] == "dry_run"
 
+        # Public billing health — founders must NOT use platform-admin CMS routes
         health = await client.get("/api/v1/billing/health")
         assert health.status_code == 200
         providers = {p["provider"] for p in health.json()["providers"]}
         assert providers == {"stripe", "daraja", "pesapal"}
 
+        # Ordinary founder is denied platform admin health
         admin_h = await client.get("/api/v1/admin/payment-methods/health", headers=headers)
-        assert admin_h.status_code == 200
+        assert admin_h.status_code == 403

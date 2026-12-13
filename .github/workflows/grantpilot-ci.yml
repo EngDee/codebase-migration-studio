@@ -40,7 +40,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Pytest
-        run: pytest -q
+        run: pytest -q --ignore=tests/test_postgres_rls.py
 
   frontend:
     runs-on: ubuntu-latest
@@ -52,8 +52,48 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          # No package-lock committed yet — skip npm cache path requirement
       - name: Install & build
         run: |
           npm install
           npm run build
+
+  postgres-rls:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grantpilot-ai/backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: grantpilot
+          POSTGRES_PASSWORD: grantpilot
+          POSTGRES_DB: grantpilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grantpilot -d grantpilot"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      GRANTPILOT_ENV: test
+      GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
+      GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
+      GRANTPILOT_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot
+      # Alembic env.py may read this
+      DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Alembic upgrade
+        run: alembic upgrade head
+      - name: RLS isolation tests
+        run: pytest -q tests/test_postgres_rls.py
