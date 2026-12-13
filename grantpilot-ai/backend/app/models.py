@@ -144,15 +144,13 @@ class ApprovalToken(Base):
 
 
 class PaymentEvent(Base):
-    """Idempotent ledger of provider webhook / callback events."""
-
     __tablename__ = "payment_events"
     __table_args__ = (
         UniqueConstraint("provider", "provider_event_id", name="uq_payment_provider_event"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    provider: Mapped[str] = mapped_column(String(32), nullable=False)  # stripe|daraja|pesapal
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
     provider_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
     organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     event_type: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -161,6 +159,21 @@ class PaymentEvent(Base):
     currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
     payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SystemSetting(Base):
+    """Platform-wide admin CMS settings (secrets encrypted at rest)."""
+
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_secret: Mapped[bool] = mapped_column(default=False)
+    category: Mapped[str] = mapped_column(String(64), default="general")
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class AuditEvent(Base):

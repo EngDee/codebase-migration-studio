@@ -49,6 +49,15 @@ export type DocumentMeta = {
   created_at?: string | null;
 };
 
+export type AdminSetting = {
+  key: string;
+  label: string;
+  category: string;
+  is_secret: boolean;
+  configured: boolean;
+  value: string | null;
+};
+
 function token(): string | null {
   return localStorage.getItem("grantpilot_token");
 }
@@ -123,4 +132,18 @@ export const api = {
     return request("/api/v1/documents", { method: "POST", body: form }) as Promise<DocumentMeta>;
   },
   downloadUrl: (documentId: string) => `${API_BASE}/api/v1/documents/${documentId}/download`,
+  adminSettings: () =>
+    request("/api/v1/admin/settings") as Promise<{ settings: AdminSetting[]; catalog_size: number }>,
+  putAdminSettings: (settings: { key: string; value: string | null }[]) =>
+    request("/api/v1/admin/settings", {
+      method: "PUT",
+      body: JSON.stringify({ settings }),
+    }) as Promise<{ updated: string[]; settings: AdminSetting[] }>,
+  adminPaymentHealth: () => request("/api/v1/admin/payment-methods/health"),
+  adminAllowlist: () => request("/api/v1/admin/discovery/allowlist") as Promise<{ sources: unknown[] }>,
+  putAdminAllowlist: (sources: unknown[]) =>
+    request("/api/v1/admin/discovery/allowlist", {
+      method: "PUT",
+      body: JSON.stringify({ sources }),
+    }),
 };
