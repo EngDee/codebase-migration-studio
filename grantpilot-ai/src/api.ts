@@ -58,6 +58,43 @@ export type AdminSetting = {
   value: string | null;
 };
 
+export type VerificationItem = {
+  id: string;
+  title: string;
+  funder: string | null;
+  source_url: string | null;
+  opportunity_type: string;
+  summary: string | null;
+  verification_status: string;
+  evidence_json: string | null;
+  last_checked_at: string | null;
+};
+
+export type NetworkSource = {
+  slug: string;
+  name: string;
+  official_url: string;
+  host: string;
+  region: string;
+  country_codes: string | null;
+  categories: string | null;
+};
+
+export type ScanMetric = {
+  id: string;
+  mode: string;
+  region: string | null;
+  status: string;
+  started_at: string | null;
+  finished_at: string | null;
+  sources_scanned: number;
+  sources_ok: number;
+  sources_failed: number;
+  opportunities_created: number;
+  opportunities_updated: number;
+  opportunities_skipped: number;
+};
+
 function token(): string | null {
   return localStorage.getItem("grantpilot_token");
 }
@@ -145,5 +182,24 @@ export const api = {
     request("/api/v1/admin/discovery/allowlist", {
       method: "PUT",
       body: JSON.stringify({ sources }),
+    }),
+  discoverySources: () =>
+    request("/api/v1/discovery/sources") as Promise<{ live_enabled: boolean; sources: NetworkSource[] }>,
+  runDiscoveryFixtures: () => request("/api/v1/discovery/run", { method: "POST" }),
+  runDiscoveryLive: (region = "all") =>
+    request("/api/v1/discovery/run-live", {
+      method: "POST",
+      body: JSON.stringify({ region }),
+    }),
+  listScans: () => request("/api/v1/discovery/scans") as Promise<{ scans: ScanMetric[] }>,
+  verificationQueue: (status = "unverified") =>
+    request(`/api/v1/admin/verification/queue?status=${encodeURIComponent(status)}`) as Promise<{
+      items: VerificationItem[];
+      count: number;
+    }>,
+  decideVerification: (id: string, decision: "verified" | "rejected", notes?: string) =>
+    request(`/api/v1/admin/verification/queue/${id}`, {
+      method: "POST",
+      body: JSON.stringify({ decision, notes }),
     }),
 };

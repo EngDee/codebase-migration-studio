@@ -1,20 +1,33 @@
-# Phase 2 — Global Funding Intelligence (in progress)
+# Phase 2 — Global Funding Intelligence
 
-## Operational now
+## Operational
 
-- `funding_sources` registry table + seed SAMPLE sources
-- Opportunity enrichment columns (countries, sectors, amounts, evidence, fingerprint)
-- Deduplicated ingest from parsed documents
-- **Parse success does not set `verification_status=verified`**
+### Allowlisted live HTTP
+- `GRANTPILOT_DISCOVERY_LIVE=true` enables live mode
+- Fetches only hosts in `app/discovery/allowlist.json` (or Admin CMS allowlist)
+- User-Agent identified; timeouts; no CAPTCHA/MFA bypass
+- Endpoint: `POST /api/v1/discovery/run-live` (platform admin)
 
-## Still simulated / not live
+### Multi-region adapter network
+Regions: `africa`, `americas`, `europe`, `asia`, `global`  
+Catalog: `GET /api/v1/discovery/sources`  
+Official portals include Grants.gov, EC Funding & Tenders, AfDB, World Bank, UNDP, ADB, USAID, GOV.UK, GIZ, IFC, UNIDO, Innovation Canada.
 
-- Live HTTP fetch of government / DFI / UN portals (adapters stubbed via fixtures)
-- Human verification queue UI
-- Full multi-adapter network for every region
+### Scan metrics
+Table `scan_runs` — sources ok/failed, created/updated/skipped  
+`GET /api/v1/discovery/scans` (platform admin)
 
-## Rules
+### Human verification queue
+- Candidates land as `verification_status=unverified` (or `sample` for fixtures)
+- **Parse success does not set verified**
+- `GET /api/v1/admin/verification/queue`
+- `POST /api/v1/admin/verification/queue/{id}` with `{ "decision": "verified"|"rejected" }`
+- Admin UI: Verification queue + Run live scan
 
-1. Only allowlisted hosts may be fetched when live mode is enabled.
-2. Evidence JSON must record what was extracted.
-3. Verification is a separate explicit step by platform staff.
+### Extraction rules
+- Prefer structured `data-*` / h1 fixture markup
+- Else funding-related same-host links (title + URL only)
+- Never invent amounts, deadlines, or eligibility
+
+## Fixture mode (CI default)
+`POST /api/v1/discovery/run` — local fixtures only, no network.
