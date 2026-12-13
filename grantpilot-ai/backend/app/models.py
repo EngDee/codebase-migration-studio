@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -29,7 +29,6 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # Platform-level privilege — independent of organisation membership role
     is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -68,6 +67,32 @@ class StartupProfile(Base):
     organisation: Mapped["Organisation"] = relationship(back_populates="profile")
 
 
+class FundingSource(Base):
+    """Official / curated funding source registry (Phase 2)."""
+
+    __tablename__ = "funding_sources"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    slug: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    official_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    path_prefix: Mapped[str] = mapped_column(String(512), default="/")
+    country_codes: Mapped[str | None] = mapped_column(String(255), nullable=True)  # CSV ISO
+    geographic_coverage: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    categories: Mapped[str | None] = mapped_column(String(512), nullable=True)  # CSV
+    access_method: Mapped[str] = mapped_column(String(64), default="https_get")  # https_get | api | manual
+    access_rules: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scan_frequency_hours: Mapped[int] = mapped_column(Integer, default=24)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_successful_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_verification_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reliability_score: Mapped[float] = mapped_column(Float, default=0.5)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class FundingOpportunity(Base):
     __tablename__ = "funding_opportunities"
 
@@ -79,6 +104,20 @@ class FundingOpportunity(Base):
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     verification_status: Mapped[str] = mapped_column(String(32), default="unverified")
+    # Phase 2 enrichment
+    source_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("funding_sources.id"), nullable=True)
+    application_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    countries: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    sectors: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    amount_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    amount_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    eligibility_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    evidence_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="active")  # active | expired | historical
 
 
 class SavedOpportunity(Base):
