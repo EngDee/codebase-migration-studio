@@ -1,6 +1,10 @@
 """PostgreSQL RLS: org A cannot read org B tenant rows when GUC is set.
 
-Skipped unless GRANTPILOT_DATABASE_URL is PostgreSQL (CI postgres-rls job).
+IMPORTANT: Postgres Docker POSTGRES_USER is a superuser and bypasses RLS
+even with FORCE ROW LEVEL SECURITY. Tests must use GRANTPILOT_RLS_DATABASE_URL
+(a NOSUPERUSER / NOBYPASSRLS role).
+
+Skipped unless a Postgres RLS URL is configured (CI postgres-rls job).
 """
 from __future__ import annotations
 
@@ -12,7 +16,8 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
+# Prefer dedicated non-superuser URL; fall back only if it is not a superuser DSN
+URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL") or os.getenv("GRANTPILOT_DATABASE_URL", "")
 IS_PG = URL.startswith("postgresql")
 
 pytestmark = pytest.mark.skipif(not IS_PG, reason="PostgreSQL-only RLS tests")
@@ -25,12 +30,22 @@ async def pg_engine():
     await engine.dispose()
 
 
-async def _set_org(session: AsyncSession, org_id: str, *, local: bool = False) -> None:
-    # local=False → session-level GUC survives commit boundaries
+async def _set_org(session: AsyncSession, org_id: str) -> None:
     await session.execute(
-        text("SELECT set_config('app.current_org_id', :org, :local)"),
-        {"org": org_id, "local": local},
+        text("SELECT set_config('app.current_org_id', :org, false)"),
+        {"org": org_id},
     )
+
+
+@pytest.mark.asyncio
+async def test_connection_is_not_superuser(pg_engine):
+    factory = async_sessionmaker(pg_engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        is_super = (await session.execute(text("SELECT current_setting('is_superuser')"))).scalar()
+        assert is_super == "off", (
+            "RLS tests must not run as a superuser (superusers bypass FORCE RLS). "
+            "Use GRANTPILOT_RLS_DATABASE_URL with a NOSUPERUSER role."
+        )
 
 
 @pytest.mark.asyncio
@@ -43,7 +58,6 @@ async def test_rls_blocks_cross_tenant_profile_read(pg_engine):
     factory = async_sessionmaker(pg_engine, class_=AsyncSession, expire_on_commit=False)
 
     async with factory() as session:
-        # Seed orgs (no RLS on organisations)
         await session.execute(
             text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
             {"id": org_a, "name": "Org A"},
@@ -53,8 +67,7 @@ async def test_rls_blocks_cross_tenant_profile_read(pg_engine):
             {"id": org_b, "name": "Org B"},
         )
 
-        # Profile inserts require matching GUC (WITH CHECK under FORCE RLS)
-        await _set_org(session, org_a, local=False)
+        await _set_org(session, org_a)
         await session.execute(
             text(
                 "INSERT INTO startup_profiles (id, organisation_id, company_name) "
@@ -63,7 +76,7 @@ async def test_rls_blocks_cross_tenant_profile_read(pg_engine):
             {"id": profile_a, "org": org_a, "name": "Company A"},
         )
 
-        await _set_org(session, org_b, local=False)
+        await _set_org(session, org_b)
         await session.execute(
             text(
                 "INSERT INTO startup_profiles (id, organisation_id, company_name) "
@@ -73,9 +86,8 @@ async def test_rls_blocks_cross_tenant_profile_read(pg_engine):
         )
         await session.commit()
 
-    # Fresh connection — verify isolation without leftover session state
     async with factory() as session:
-        await _set_org(session, org_a, local=False)
+        await _set_org(session, org_a)
         rows = (
             await session.execute(
                 text("SELECT organisation_id, company_name FROM startup_profiles ORDER BY company_name")
@@ -85,7 +97,7 @@ async def test_rls_blocks_cross_tenant_profile_read(pg_engine):
         assert rows[0][0] == org_a
         assert rows[0][1] == "Company A"
 
-        await _set_org(session, org_b, local=False)
+        await _set_org(session, org_b)
         rows_b = (
             await session.execute(text("SELECT organisation_id FROM startup_profiles"))
         ).fetchall()

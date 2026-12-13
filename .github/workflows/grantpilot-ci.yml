@@ -80,9 +80,10 @@ jobs:
       GRANTPILOT_ENV: test
       GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
       GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
+      # Superuser URL for migrations only
       GRANTPILOT_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot
-      # Alembic env.py may read this
-      DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot
+      # App role (NOSUPERUSER) — subject to FORCE RLS
+      GRANTPILOT_RLS_DATABASE_URL: postgresql+asyncpg://grantpilot_app:grantpilot_app@localhost:5432/grantpilot
       PYTHONPATH: "."
     steps:
       - uses: actions/checkout@v4
@@ -93,7 +94,26 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Alembic upgrade
+      - name: Alembic upgrade (superuser)
         run: alembic upgrade head
+      - name: Create non-superuser app role for RLS
+        env:
+          PGPASSWORD: grantpilot
+        run: |
+          psql -h localhost -U grantpilot -d grantpilot <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'grantpilot_app') THEN
+              CREATE ROLE grantpilot_app LOGIN PASSWORD 'grantpilot_app' NOSUPERUSER NOBYPASSRLS;
+            END IF;
+          END
+          $$;
+          GRANT CONNECT ON DATABASE grantpilot TO grantpilot_app;
+          GRANT USAGE ON SCHEMA public TO grantpilot_app;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app;
+          ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO grantpilot_app;
+          SQL
       - name: RLS isolation tests
         run: pytest -q tests/test_postgres_rls.py
