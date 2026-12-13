@@ -20,6 +20,19 @@ export type Opportunity = {
   verification_status: string;
 };
 
+export type MatchItem = {
+  opportunity_id: string;
+  score: number;
+  band: string;
+  reasons: { code: string; detail: string; weight: number }[];
+  gaps: string[];
+  title: string | null;
+  funder: string | null;
+  verification_status: string | null;
+  opportunity_type: string | null;
+  source_url: string | null;
+};
+
 export type SavedOpportunity = {
   id: string;
   organisation_id: string;
@@ -153,6 +166,8 @@ export const api = {
     summary?: string | null;
   }) => request("/api/v1/profile", { method: "PUT", body: JSON.stringify(body) }) as Promise<StartupProfile>,
   listOpportunities: () => request("/api/v1/opportunities") as Promise<Opportunity[]>,
+  listMatches: (minScore = 0) =>
+    request(`/api/v1/matches?min_score=${minScore}`) as Promise<MatchItem[]>,
   listSaved: () => request("/api/v1/saved-opportunities") as Promise<SavedOpportunity[]>,
   saveOpportunity: (opportunity_id: string, status = "saved", notes?: string) =>
     request("/api/v1/saved-opportunities", {

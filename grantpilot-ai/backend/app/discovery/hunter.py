@@ -12,9 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.discovery.adapters.network import scan_adapter_source, sources_for_region
 from app.discovery.allowlist import is_url_allowed, load_allowlist
 from app.discovery.parser import parse_opportunity_document
-from app.discovery.registry import ensure_seed_sources, upsert_parsed_opportunity
-from app.discovery.schemas import DiscoveryBatchResult, ExtractedOpportunity
-from app.models import FundingOpportunity, ScanRun
+from app.discovery.registry import ensure_seed_sources, sync_network_sources, upsert_parsed_opportunity
+from app.discovery.schemas import ExtractedOpportunity
+from app.models import ScanRun
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -60,7 +60,6 @@ async def upsert_opportunity(
             "verification": "not_performed",
         },
     )
-    # Sample fixtures may use sample status; never auto-verify
     if status == "sample" and opp.verification_status not in ("verified",):
         opp.verification_status = "sample"
     elif opp.verification_status not in ("verified", "sample", "rejected"):
@@ -104,6 +103,7 @@ async def run_grant_hunter(
     await db.flush()
 
     await ensure_seed_sources(db)
+    await sync_network_sources(db)
 
     if not want_live:
         names = fixture_names or sorted(p.name for p in FIXTURES_DIR.glob("*") if p.is_file())
