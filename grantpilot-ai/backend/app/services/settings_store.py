@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.models import SystemSetting
 
-# Known setting keys (CMS catalog)
 SETTING_CATALOG: list[dict[str, Any]] = [
     {"key": "stripe.secret_key", "category": "billing", "is_secret": True, "label": "Stripe secret key"},
     {"key": "stripe.webhook_secret", "category": "billing", "is_secret": True, "label": "Stripe webhook secret"},
@@ -36,8 +35,8 @@ SETTING_CATALOG: list[dict[str, Any]] = [
 def _fernet():
     from cryptography.fernet import Fernet
 
-    secret = get_settings().GRANTPILOT_JWT_SECRET.encode("utf-8")
-    key = base64.urlsafe_b64encode(hashlib.sha256(secret).digest())
+    material = get_settings().settings_encryption_material().encode("utf-8")
+    key = base64.urlsafe_b64encode(hashlib.sha256(material).digest())
     return Fernet(key)
 
 
@@ -92,7 +91,6 @@ async def upsert_setting(
         )
         db.add(row)
     else:
-        # Empty string on secret fields means "leave unchanged"
         if is_secret and (value is None or value == ""):
             pass
         else:

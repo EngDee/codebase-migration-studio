@@ -5,12 +5,11 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Application, ApprovalToken
 
-# Allowed transitions
 TRANSITIONS: dict[str, set[str]] = {
     "discovered": {"eligibility", "rejected"},
     "eligibility": {"draft", "rejected"},
@@ -156,7 +155,7 @@ async def consume_approval_for_external_action(
     organisation_id: str,
     action: str,
 ) -> ApprovalToken:
-    """Require a founder-approved, unconsumed token before external side effects."""
+    """Atomically consume one approved token — resists concurrent double-spend."""
     if action not in EXTERNAL_ACTIONS:
         raise HTTPException(status_code=400, detail="Not an external action")
 
@@ -186,6 +185,19 @@ async def consume_approval_for_external_action(
         token.status = "expired"
         raise HTTPException(status_code=403, detail="Approval token expired")
 
-    token.status = "consumed"
-    token.decided_at = token.decided_at or datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    upd = await db.execute(
+        update(ApprovalToken)
+        .where(
+            ApprovalToken.id == token.id,
+            ApprovalToken.status == "approved",
+        )
+        .values(status="consumed", decided_at=token.decided_at or now)
+    )
+    if upd.rowcount != 1:
+        raise HTTPException(
+            status_code=403,
+            detail="Approval token already consumed or invalid",
+        )
+    await db.refresh(token)
     return token

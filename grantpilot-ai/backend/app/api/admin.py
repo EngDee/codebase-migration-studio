@@ -1,14 +1,15 @@
-"""Admin CMS — settings, discovery allowlist, payment health. Secrets masked."""
+"""Platform Admin CMS — global settings. Not available to ordinary founders."""
 from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.billing.health import payment_methods_health
 from app.config import get_settings
 from app.deps import CurrentContext, DbSession, write_audit
+from app.models import User
 from app.services.settings_store import (
     SETTING_CATALOG,
     get_discovery_allowlist,
@@ -19,16 +20,27 @@ from app.services.settings_store import (
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
 
-def _require_founder(ctx: dict) -> None:
-    if ctx.get("role") not in ("founder", "admin"):
-        raise HTTPException(status_code=403, detail="Founder or admin role required")
-
-
-def _check_optional_admin_key(x_admin_key: str | None) -> None:
-    settings = get_settings()
-    if settings.GRANTPILOT_ADMIN_API_KEY and x_admin_key != settings.GRANTPILOT_ADMIN_API_KEY:
-        # Soft gate: still allowed with founder role via _require_founder
-        pass
+async def require_platform_admin(ctx: dict, db) -> User:
+    """Platform admins only — org founder role is insufficient for global settings."""
+    user = await db.get(User, ctx["user_id"])
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    if user.is_platform_admin:
+        return user
+    # Optional bootstrap list (ops bootstrap only)
+    emails = {
+        e.strip().lower()
+        for e in (get_settings().GRANTPILOT_PLATFORM_ADMIN_EMAILS or "").split(",")
+        if e.strip()
+    }
+    if user.email.lower() in emails:
+        user.is_platform_admin = True
+        await db.flush()
+        return user
+    raise HTTPException(
+        status_code=403,
+        detail="Platform administrator role required for global settings",
+    )
 
 
 class SettingUpdate(BaseModel):
@@ -45,25 +57,21 @@ class AllowlistIn(BaseModel):
 
 
 @router.get("/payment-methods/health")
-async def admin_payment_health(
-    ctx: CurrentContext,
-    x_admin_key: str | None = Header(default=None),
-):
-    _require_founder(ctx)
-    _check_optional_admin_key(x_admin_key)
+async def admin_payment_health(ctx: CurrentContext, db: DbSession):
+    await require_platform_admin(ctx, db)
     return payment_methods_health()
 
 
 @router.get("/settings")
 async def get_settings_list(ctx: CurrentContext, db: DbSession):
-    _require_founder(ctx)
+    await require_platform_admin(ctx, db)
     items = await list_settings_public(db)
     return {"settings": items, "catalog_size": len(SETTING_CATALOG)}
 
 
 @router.put("/settings")
 async def put_settings(body: SettingsBulkIn, ctx: CurrentContext, db: DbSession):
-    _require_founder(ctx)
+    await require_platform_admin(ctx, db)
     catalog = {m["key"]: m for m in SETTING_CATALOG}
     updated = []
     for item in body.settings:
@@ -82,7 +90,7 @@ async def put_settings(body: SettingsBulkIn, ctx: CurrentContext, db: DbSession)
     await write_audit(
         db,
         "admin.settings.update",
-        ctx["organisation_id"],
+        None,  # platform-level, not tenant-scoped
         ctx["user_id"],
         ",".join(updated),
     )
@@ -93,13 +101,13 @@ async def put_settings(body: SettingsBulkIn, ctx: CurrentContext, db: DbSession)
 
 @router.get("/discovery/allowlist")
 async def get_allowlist(ctx: CurrentContext, db: DbSession):
-    _require_founder(ctx)
+    await require_platform_admin(ctx, db)
     return await get_discovery_allowlist(db)
 
 
 @router.put("/discovery/allowlist")
 async def put_allowlist(body: AllowlistIn, ctx: CurrentContext, db: DbSession):
-    _require_founder(ctx)
+    await require_platform_admin(ctx, db)
     payload = json.dumps({"version": 1, "sources": body.sources})
     await upsert_setting(
         db,
@@ -109,6 +117,6 @@ async def put_allowlist(body: AllowlistIn, ctx: CurrentContext, db: DbSession):
         category="discovery",
         updated_by=ctx["user_id"],
     )
-    await write_audit(db, "admin.allowlist.update", ctx["organisation_id"], ctx["user_id"], str(len(body.sources)))
+    await write_audit(db, "admin.allowlist.update", None, ctx["user_id"], str(len(body.sources)))
     await db.commit()
     return {"status": "ok", "sources": body.sources}
