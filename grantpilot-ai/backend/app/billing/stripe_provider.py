@@ -34,7 +34,6 @@ def create_checkout_session(
             "amount_cents": amount_cents,
             "currency": currency,
         }
-    # Live path: prefer official SDK when keys present — kept minimal to avoid hard dep failures in CI
     try:
         import stripe
 
@@ -69,7 +68,7 @@ def verify_stripe_signature(payload: bytes, sig_header: str | None, tolerance: i
     if not sig_header:
         raise HTTPException(status_code=400, detail="Missing Stripe-Signature")
 
-    parts = {}
+    parts: dict[str, list[str]] = {}
     for item in sig_header.split(","):
         if "=" in item:
             k, v = item.split("=", 1)
@@ -79,7 +78,7 @@ def verify_stripe_signature(payload: bytes, sig_header: str | None, tolerance: i
         timestamp = parts["t"][0]
         signatures = parts.get("v1", [])
     except (KeyError, IndexError) as exc:
-        raise HTTPException(status_code=400, detail="Invalid Stripe-Signature header") from exp
+        raise HTTPException(status_code=400, detail="Invalid Stripe-Signature header") from exc
 
     if abs(time.time() - int(timestamp)) > tolerance:
         raise HTTPException(status_code=400, detail="Stripe webhook timestamp outside tolerance")
@@ -109,13 +108,12 @@ def health_ping() -> dict:
             auth=(settings.STRIPE_SECRET_KEY, ""),
             timeout=8.0,
         )
-        ok = r.status_code < 500
         return {
             "provider": "stripe",
             "status": "ok" if r.status_code == 200 else "error",
             "configured": True,
             "http_status": r.status_code,
-            "reachable": ok,
+            "reachable": r.status_code < 500,
         }
     except Exception as exc:  # noqa: BLE001
         return {"provider": "stripe", "status": "error", "configured": True, "detail": str(exc)[:200]}

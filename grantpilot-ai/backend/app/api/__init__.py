@@ -2,9 +2,11 @@
 from fastapi import APIRouter
 
 from app.api import (
+    admin,
     agents,
     applications,
     auth,
+    billing,
     communications,
     discovery,
     documents,
@@ -25,3 +27,5 @@ api_router.include_router(discovery.router)
 api_router.include_router(agents.router)
 api_router.include_router(applications.router)
 api_router.include_router(communications.router)
+api_router.include_router(billing.router)
+api_router.include_router(admin.router)

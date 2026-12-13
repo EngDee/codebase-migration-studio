@@ -1,0 +1,168 @@
+"""Billing checkout + provider webhooks (signature / callback verified)."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from app.billing import daraja, pesapal, stripe_provider
+from app.billing.idempotency import record_event
+from app.billing.health import payment_methods_health
+from app.deps import CurrentContext, DbSession, write_audit
+
+router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
+
+
+class StripeCheckoutIn(BaseModel):
+    amount_cents: int = Field(ge=50, le=10_000_00)
+    currency: str = "usd"
+    success_url: str = "http://localhost:5173/?paid=1"
+    cancel_url: str = "http://localhost:5173/?paid=0"
+
+
+class StkPushIn(BaseModel):
+    phone: str = Field(min_length=10, max_length=15)
+    amount: int = Field(ge=1, le=150000)
+    description: str = "GrantPilot"
+
+
+class PesapalOrderIn(BaseModel):
+    amount: float = Field(gt=0)
+    currency: str = "KES"
+    description: str = "GrantPilot"
+    callback_url: str = "http://localhost:5173/?pesapal=1"
+    email: str
+
+
+@router.get("/health")
+async def billing_health():
+    return payment_methods_health()
+
+
+@router.post("/stripe/checkout")
+async def stripe_checkout(body: StripeCheckoutIn, ctx: CurrentContext, db: DbSession):
+    session = stripe_provider.create_checkout_session(
+        organisation_id=ctx["organisation_id"],
+        amount_cents=body.amount_cents,
+        currency=body.currency,
+        success_url=body.success_url,
+        cancel_url=body.cancel_url,
+    )
+    await write_audit(
+        db,
+        "billing.stripe.checkout",
+        ctx["organisation_id"],
+        ctx["user_id"],
+        session.get("id"),
+    )
+    await db.commit()
+    return session
+
+
+@router.post("/webhooks/stripe")
+async def stripe_webhook(
+    request: Request,
+    db: DbSession,
+    stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"),
+):
+    payload = await request.body()
+    event = stripe_provider.verify_stripe_signature(payload, stripe_signature)
+    event_id = str(event.get("id") or "")
+    if not event_id:
+        raise HTTPException(status_code=400, detail="Missing event id")
+    event_type = str(event.get("type") or "unknown")
+    data_obj = (event.get("data") or {}).get("object") or {}
+    org_id = (data_obj.get("metadata") or {}).get("organisation_id")
+    amount = data_obj.get("amount_total")
+    currency = data_obj.get("currency")
+
+    row, created = await record_event(
+        db,
+        provider="stripe",
+        provider_event_id=event_id,
+        event_type=event_type,
+        status="processed",
+        organisation_id=org_id,
+        amount_cents=int(amount) if amount is not None else None,
+        currency=currency,
+        payload={"type": event_type, "id": event_id},
+    )
+    await write_audit(db, "billing.stripe.webhook", org_id, None, f"{event_id}:{created}")
+    await db.commit()
+    return {"received": True, "duplicate": not created, "event_id": row.provider_event_id}
+
+
+@router.post("/daraja/stk")
+async def daraja_stk(body: StkPushIn, ctx: CurrentContext, db: DbSession):
+    phone = body.phone.replace(" ", "").replace("+", "")
+    if phone.startswith("0"):
+        phone = "254" + phone[1:]
+    result = await daraja.stk_push(
+        phone=phone,
+        amount=body.amount,
+        account_reference=ctx["organisation_id"],
+        description=body.description,
+    )
+    await write_audit(
+        db,
+        "billing.daraja.stk",
+        ctx["organisation_id"],
+        ctx["user_id"],
+        result.get("CheckoutRequestID"),
+    )
+    await db.commit()
+    return result
+
+
+@router.post("/webhooks/daraja")
+async def daraja_webhook(request: Request, db: DbSession):
+    body = await request.json()
+    parsed = daraja.parse_callback(body)
+    row, created = await record_event(
+        db,
+        provider="daraja",
+        provider_event_id=parsed["provider_event_id"],
+        event_type=parsed["event_type"],
+        status=parsed["status"],
+        payload=parsed.get("raw"),
+    )
+    await write_audit(db, "billing.daraja.callback", None, None, f"{row.provider_event_id}:{created}")
+    await db.commit()
+    return {"ResultCode": 0, "ResultDesc": "Accepted", "duplicate": not created}
+
+
+@router.post("/pesapal/order")
+async def pesapal_order(body: PesapalOrderIn, ctx: CurrentContext, db: DbSession):
+    result = await pesapal.submit_order(
+        organisation_id=ctx["organisation_id"],
+        amount=body.amount,
+        currency=body.currency,
+        description=body.description,
+        callback_url=body.callback_url,
+        email=body.email,
+    )
+    await write_audit(
+        db,
+        "billing.pesapal.order",
+        ctx["organisation_id"],
+        ctx["user_id"],
+        str(result.get("order_tracking_id") or result.get("order_tracking_id")),
+    )
+    await db.commit()
+    return result
+
+
+@router.get("/webhooks/pesapal")
+async def pesapal_ipn(request: Request, db: DbSession):
+    params = dict(request.query_params)
+    parsed = pesapal.parse_ipn(params)
+    row, created = await record_event(
+        db,
+        provider="pesapal",
+        provider_event_id=parsed["provider_event_id"],
+        event_type=parsed["event_type"],
+        status=parsed["status"],
+        payload=parsed.get("raw"),
+    )
+    await write_audit(db, "billing.pesapal.ipn", None, None, f"{row.provider_event_id}:{created}")
+    await db.commit()
+    return {"orderNotificationType": "IPNCHANGE", "orderTrackingId": row.provider_event_id, "duplicate": not created}
