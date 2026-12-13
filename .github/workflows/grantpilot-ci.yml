@@ -102,13 +102,15 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'grantpilot_app'")
               if not cur.fetchone():
+                  # PASSWORD cannot be a bound parameter in CREATE ROLE
                   cur.execute(
-                      "CREATE ROLE grantpilot_app LOGIN PASSWORD %s NOSUPERUSER NOBYPASSRLS",
-                      ("grantpilot_app",),
+                      "CREATE ROLE grantpilot_app LOGIN PASSWORD 'grantpilot_app' NOSUPERUSER NOBYPASSRLS"
                   )
               cur.execute("GRANT CONNECT ON DATABASE grantpilot TO grantpilot_app")
               cur.execute("GRANT USAGE ON SCHEMA public TO grantpilot_app")
-              cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app")
+              cur.execute(
+                  "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app"
+              )
               cur.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app")
           conn.close()
           print("grantpilot_app role ready")
