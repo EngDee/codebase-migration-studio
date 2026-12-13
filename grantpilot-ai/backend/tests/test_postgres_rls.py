@@ -34,20 +34,39 @@ async def test_rls_blocks_cross_tenant_profile_read(pg_session: AsyncSession):
     profile_a = str(uuid.uuid4())
     profile_b = str(uuid.uuid4())
 
-    # Seed two tenant profiles (migration role / FORCE still filters on SELECT)
+    # organisations is not RLS-scoped
     await pg_session.execute(
         text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
-        [{"id": org_a, "name": "Org A"}, {"id": org_b, "name": "Org B"}],
+        {"id": org_a, "name": "Org A"},
+    )
+    await pg_session.execute(
+        text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
+        {"id": org_b, "name": "Org B"},
+    )
+
+    # startup_profiles is RLS-scoped — GUC must match organisation_id (WITH CHECK)
+    await pg_session.execute(
+        text("SELECT set_config('app.current_org_id', :org, true)"),
+        {"org": org_a},
     )
     await pg_session.execute(
         text(
             "INSERT INTO startup_profiles (id, organisation_id, company_name) "
             "VALUES (:id, :org, :name)"
         ),
-        [
-            {"id": profile_a, "org": org_a, "name": "Company A"},
-            {"id": profile_b, "org": org_b, "name": "Company B"},
-        ],
+        {"id": profile_a, "org": org_a, "name": "Company A"},
+    )
+
+    await pg_session.execute(
+        text("SELECT set_config('app.current_org_id', :org, true)"),
+        {"org": org_b},
+    )
+    await pg_session.execute(
+        text(
+            "INSERT INTO startup_profiles (id, organisation_id, company_name) "
+            "VALUES (:id, :org, :name)"
+        ),
+        {"id": profile_b, "org": org_b, "name": "Company B"},
     )
     await pg_session.commit()
 
@@ -74,7 +93,7 @@ async def test_rls_blocks_cross_tenant_profile_read(pg_session: AsyncSession):
     assert len(rows_b) == 1
     assert rows_b[0][0] == org_b
 
-    # Wrong / empty GUC should not leak both orgs
+    # Empty GUC must not leak both orgs
     await pg_session.execute(text("SELECT set_config('app.current_org_id', '', true)"))
     empty = (await pg_session.execute(text("SELECT count(*) FROM startup_profiles"))).scalar()
     assert empty == 0
