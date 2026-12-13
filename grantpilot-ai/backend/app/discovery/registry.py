@@ -64,6 +64,47 @@ async def ensure_seed_sources(db: AsyncSession) -> list[FundingSource]:
     return out
 
 
+async def sync_network_sources(db: AsyncSession) -> int:
+    """Upsert multi-region adapter catalog into funding_sources (identity only)."""
+    from app.discovery.adapters.network import REGIONAL_SOURCES
+
+    count = 0
+    for src in REGIONAL_SOURCES:
+        result = await db.execute(select(FundingSource).where(FundingSource.slug == src.slug))
+        existing = result.scalar_one_or_none()
+        if existing:
+            existing.name = src.name
+            existing.official_url = src.official_url
+            existing.host = src.host
+            existing.path_prefix = src.path_prefix
+            existing.country_codes = src.country_codes
+            existing.geographic_coverage = src.region
+            existing.categories = src.categories
+            existing.access_method = src.access_method
+            existing.enabled = True
+            count += 1
+            continue
+        db.add(
+            FundingSource(
+                slug=src.slug,
+                name=src.name,
+                official_url=src.official_url,
+                host=src.host,
+                path_prefix=src.path_prefix,
+                country_codes=src.country_codes,
+                geographic_coverage=src.region,
+                categories=src.categories,
+                access_method=src.access_method,
+                access_rules="Allowlisted HTTPS GET only; human verification required for opportunities.",
+                enabled=True,
+                reliability_score=0.6,
+            )
+        )
+        count += 1
+    await db.flush()
+    return count
+
+
 async def list_enabled_sources(db: AsyncSession) -> list[FundingSource]:
     result = await db.execute(select(FundingSource).where(FundingSource.enabled.is_(True)))
     return list(result.scalars().all())
@@ -97,6 +138,10 @@ async def upsert_parsed_opportunity(
         existing.evidence_json = evidence_json
         if source:
             existing.source_id = source.id
+        if countries:
+            existing.countries = countries
+        if sectors:
+            existing.sectors = sectors
         # Keep verification_status unchanged — parse success ≠ verified
         return existing, False
 

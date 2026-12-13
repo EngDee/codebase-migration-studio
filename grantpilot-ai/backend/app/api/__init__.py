@@ -11,6 +11,7 @@ from app.api import (
     discovery,
     documents,
     health,
+    matching,
     opportunities,
     profile,
     saved,
@@ -22,6 +23,7 @@ api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(profile.router)
 api_router.include_router(opportunities.router)
+api_router.include_router(matching.router)
 api_router.include_router(saved.router)
 api_router.include_router(documents.router)
 api_router.include_router(discovery.router)
