@@ -14,6 +14,7 @@ from app.api import (
     opportunities,
     profile,
     saved,
+    verification,
 )
 
 api_router = APIRouter()
@@ -29,3 +30,4 @@ api_router.include_router(applications.router)
 api_router.include_router(communications.router)
 api_router.include_router(billing.router)
 api_router.include_router(admin.router)
+api_router.include_router(verification.router)

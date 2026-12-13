@@ -1,4 +1,4 @@
-"""discovery scan_runs metrics
+"""discovery scan_runs metrics + opportunity verification columns
 
 Revision ID: 20261214_0008
 Revises: 20261214_0007
@@ -34,7 +34,14 @@ def upgrade() -> None:
     )
     op.create_index("idx_scan_runs_started", "scan_runs", ["started_at"])
 
+    op.add_column("funding_opportunities", sa.Column("verified_by", sa.String(length=36), nullable=True))
+    op.add_column("funding_opportunities", sa.Column("verified_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("funding_opportunities", sa.Column("verification_notes", sa.Text(), nullable=True))
+
 
 def downgrade() -> None:
+    op.drop_column("funding_opportunities", "verification_notes")
+    op.drop_column("funding_opportunities", "verified_at")
+    op.drop_column("funding_opportunities", "verified_by")
     op.drop_index("idx_scan_runs_started", table_name="scan_runs")
     op.drop_table("scan_runs")
