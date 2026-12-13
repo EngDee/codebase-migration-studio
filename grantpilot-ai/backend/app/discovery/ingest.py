@@ -16,41 +16,50 @@ async def ingest_fixture_document(
     *,
     html: str,
     source_slug: str | None = None,
+    source_url: str = "https://example.org/sample/",
 ) -> dict[str, Any]:
-    """Parse fixture HTML and upsert opportunities. Does not mark verified."""
+    """Parse fixture HTML/JSON and upsert opportunities. Does not mark verified."""
     await ensure_seed_sources(db)
     sources = await list_enabled_sources(db)
     source: FundingSource | None = None
     if source_slug:
         source = next((s for s in sources if s.slug == source_slug), None)
 
-    parsed = parse_opportunity_document(html)
-    if not parsed or not parsed.get("title"):
+    extracted = parse_opportunity_document(html, source_url=source_url, content_type="text/html")
+    if not extracted:
         if source:
             source.consecutive_failures = (source.consecutive_failures or 0) + 1
         return {"status": "insufficient_source", "created": 0, "updated": 0}
 
+    item = extracted[0]
+    if getattr(item, "insufficient_source", False) or item.title == "insufficient-source":
+        if source:
+            source.consecutive_failures = (source.consecutive_failures or 0) + 1
+        return {
+            "status": "insufficient_source",
+            "created": 0,
+            "updated": 0,
+            "reason": getattr(item, "insufficiency_reason", None),
+        }
+
     opp, created = await upsert_parsed_opportunity(
         db,
         source=source,
-        title=parsed["title"],
-        funder=parsed.get("funder"),
-        source_url=parsed.get("source_url") or (source.official_url if source else None),
-        opportunity_type=parsed.get("opportunity_type") or "grant",
-        summary=parsed.get("summary"),
+        title=item.title,
+        funder=item.funder,
+        source_url=item.source_url or (source.official_url if source else source_url),
+        opportunity_type=item.opportunity_type or "grant",
+        summary=item.summary,
         evidence={
             "parser": "deterministic_html",
-            "fields_present": [k for k, v in parsed.items() if v],
+            "evidence_quotes": list(item.evidence_quotes or [])[:8],
             "verification": "not_performed",
         },
-        countries=parsed.get("countries"),
-        sectors=parsed.get("sectors"),
     )
 
     if source:
         source.last_successful_scan_at = datetime.now(timezone.utc)
         source.consecutive_failures = 0
-        # Reliability nudge — still not verification of individual opportunities
         source.reliability_score = min(1.0, (source.reliability_score or 0.4) + 0.01)
 
     return {
