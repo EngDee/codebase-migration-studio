@@ -22,11 +22,14 @@ jobs:
       run:
         working-directory: grantpilot-ai/backend
     env:
+      GRANTPILOT_ENV: test
       GRANTPILOT_RATE_LIMIT: "0"
       GRANTPILOT_BILLING_DRY_RUN: "true"
       GRANTPILOT_SMTP_DRY_RUN: "true"
-      GRANTPILOT_JWT_SECRET: "ci-test-secret-not-for-production"
+      GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
+      GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
       GRANTPILOT_DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      PYTHONPATH: "."
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,8 +52,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: npm
-          cache-dependency-path: grantpilot-ai/package-lock.json
+          # No package-lock committed yet — skip npm cache path requirement
       - name: Install & build
         run: |
           npm install

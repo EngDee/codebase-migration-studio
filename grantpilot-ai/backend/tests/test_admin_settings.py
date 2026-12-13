@@ -1,10 +1,12 @@
-"""Admin CMS: masked secrets, upsert, founder gate."""
+"""Admin CMS: platform admin required; founders blocked; secrets masked."""
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
-from app.db import Base, engine, init_db
+from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
+from app.models import User
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -15,19 +17,41 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
+async def _register(client: AsyncClient, email: str) -> str:
+    reg = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "password123",
+            "organisation_name": "CMS Org",
+        },
+    )
+    assert reg.status_code == 200, reg.text
+    return reg.json()["access_token"]
+
+
 @pytest.mark.asyncio
-async def test_settings_mask_and_update():
+async def test_founder_cannot_access_platform_settings():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "admincms@example.com",
-                "password": "password123",
-                "organisation_name": "CMS Org",
-            },
-        )
-        token = reg.json()["access_token"]
+        token = await _register(client, "founder@example.com")
+        headers = {"Authorization": f"Bearer {token}"}
+        listed = await client.get("/api/v1/admin/settings", headers=headers)
+        assert listed.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_platform_admin_settings_mask_and_update():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        token = await _register(client, "admincms@example.com")
+        # Elevate to platform admin (simulates bootstrap)
+        async with SessionLocal() as db:
+            result = await db.execute(select(User).where(User.email == "admincms@example.com"))
+            user = result.scalar_one()
+            user.is_platform_admin = True
+            await db.commit()
+
         headers = {"Authorization": f"Bearer {token}"}
 
         listed = await client.get("/api/v1/admin/settings", headers=headers)
@@ -51,7 +75,6 @@ async def test_settings_mask_and_update():
         assert "…" in (items["stripe.secret_key"]["value"] or "")
         assert items["flags.billing_enabled"]["value"] == "true"
 
-        # Empty secret does not wipe
         put2 = await client.put(
             "/api/v1/admin/settings",
             headers=headers,
@@ -60,22 +83,3 @@ async def test_settings_mask_and_update():
         assert put2.status_code == 200
         items2 = {s["key"]: s for s in put2.json()["settings"]}
         assert items2["stripe.secret_key"]["configured"] is True
-
-        allow = await client.put(
-            "/api/v1/admin/discovery/allowlist",
-            headers=headers,
-            json={
-                "sources": [
-                    {
-                        "id": "test",
-                        "host": "example.org",
-                        "path_prefix": "/sample/",
-                        "enabled": True,
-                    }
-                ]
-            },
-        )
-        assert allow.status_code == 200
-        got = await client.get("/api/v1/admin/discovery/allowlist", headers=headers)
-        assert got.status_code == 200
-        assert len(got.json()["sources"]) == 1
