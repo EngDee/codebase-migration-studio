@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.agents.eligibility import assess_eligibility
+from app.agents.eligibility import assess_eligibility, assess_eligibility_from_models
 from app.agents.proposal import draft_proposal
 from app.agents.quality import review_draft
 from app.agents.schemas import (
@@ -16,6 +16,7 @@ from app.agents.schemas import (
 )
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import Document, FundingOpportunity, StartupProfile
+from app.services.matching import score_match
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -66,6 +67,9 @@ def _opp_snap(o: FundingOpportunity) -> OpportunitySnapshot:
         summary=o.summary,
         source_url=o.source_url,
         verification_status=o.verification_status,
+        countries=o.countries,
+        sectors=o.sectors,
+        eligibility_text=o.eligibility_text,
     )
 
 
@@ -73,13 +77,14 @@ def _opp_snap(o: FundingOpportunity) -> OpportunitySnapshot:
 async def run_eligibility(body: OpportunityRequest, ctx: CurrentContext, db: DbSession):
     profile = await _load_profile(db, ctx["organisation_id"])
     opp = await _load_opportunity(db, body.opportunity_id)
-    result = assess_eligibility(_profile_snap(profile), _opp_snap(opp))
+    # Full handoff: structured fields + match rank
+    result = assess_eligibility_from_models(profile, opp)
     await write_audit(
         db,
         "agent.eligibility",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"{opp.id}:{result.overall_status}:{result.score}",
+        f"{opp.id}:{result.overall_status}:{result.score}:match={result.match_score}",
     )
     await db.commit()
     return result

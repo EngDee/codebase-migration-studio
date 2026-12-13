@@ -19,6 +19,9 @@ class OpportunitySnapshot(BaseModel):
     summary: str | None = None
     source_url: str | None = None
     verification_status: str = "unverified"
+    countries: str | None = None
+    sectors: str | None = None
+    eligibility_text: str | None = None
 
 
 class DocumentSnapshot(BaseModel):
@@ -42,6 +45,12 @@ class EligibilityResult(BaseModel):
     score: int = Field(ge=0, le=100)
     criteria: list[EligibilityCriterion]
     warnings: list[str] = Field(default_factory=list)
+    match_score: float | None = Field(
+        default=None,
+        description="Optional 0–1 score from matching service (profile fit, not formal eligibility)",
+    )
+    match_band: str | None = None
+    match_gaps: list[str] = Field(default_factory=list)
     agent: str = "eligibility_analyst"
     mode: str = "deterministic"
 

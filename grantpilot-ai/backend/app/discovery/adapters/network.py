@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 from app.discovery.adapters.base import AdapterSource, ScanOutcome
-from app.discovery.adapters.extract import extract_candidates_from_html
+from app.discovery.adapters.portals import parse_by_host
 from app.discovery.http_fetch import fetch_allowlisted_url
 from app.discovery.allowlist import load_allowlist
 
-# Official public portals by region (identities only; content still requires evidence).
 REGIONAL_SOURCES: list[AdapterSource] = [
-    # Africa / DFIs
     AdapterSource(
         slug="afdb-en",
         name="African Development Bank",
@@ -19,7 +17,6 @@ REGIONAL_SOURCES: list[AdapterSource] = [
         country_codes="ZA,NG,KE,GH,ET",
         categories="development,infrastructure",
     ),
-    # Americas
     AdapterSource(
         slug="grants-gov",
         name="US Grants.gov",
@@ -49,7 +46,6 @@ REGIONAL_SOURCES: list[AdapterSource] = [
         country_codes="CA",
         categories="innovation",
     ),
-    # Europe
     AdapterSource(
         slug="ec-funding-tenders",
         name="European Commission Funding & Tenders",
@@ -80,7 +76,6 @@ REGIONAL_SOURCES: list[AdapterSource] = [
         country_codes="DE",
         categories="development",
     ),
-    # Asia
     AdapterSource(
         slug="adb",
         name="Asian Development Bank",
@@ -90,7 +85,6 @@ REGIONAL_SOURCES: list[AdapterSource] = [
         region="asia",
         categories="development,finance",
     ),
-    # Global / UN / DFI
     AdapterSource(
         slug="worldbank",
         name="World Bank",
@@ -156,7 +150,7 @@ async def scan_adapter_source(source: AdapterSource, *, live: bool = True) -> Sc
             http_status=fetched.status_code,
         )
 
-    items = extract_candidates_from_html(fetched.body, fetched.url or source.official_url)
+    items = parse_by_host(fetched.body, fetched.url or source.official_url)
     usable = [i for i in items if not i.insufficient_source]
     return ScanOutcome(
         source_slug=source.slug,

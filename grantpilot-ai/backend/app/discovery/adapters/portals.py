@@ -1,0 +1,190 @@
+"""Per-portal structured parsers — extract only explicit evidence, never invent."""
+from __future__ import annotations
+
+import json
+import re
+from html import unescape
+from urllib.parse import urljoin, urlparse
+
+from app.discovery.adapters.extract import clean_text, extract_candidates_from_html
+from app.discovery.schemas import ExtractedOpportunity
+
+JSON_LD_RE = re.compile(
+    r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+    re.I | re.S,
+)
+META_RE = re.compile(
+    r'<meta[^>]+(?:property|name)=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']',
+    re.I,
+)
+# alternate attribute order
+META_RE_2 = re.compile(
+    r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+(?:property|name)=["\']([^"\']+)["\']',
+    re.I,
+)
+
+
+def _meta_map(html: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for m in META_RE.finditer(html):
+        out[m.group(1).lower()] = unescape(m.group(2)).strip()
+    for m in META_RE_2.finditer(html):
+        out[m.group(2).lower()] = unescape(m.group(1)).strip()
+    return out
+
+
+def _from_json_ld(html: str, page_url: str) -> list[ExtractedOpportunity]:
+    items: list[ExtractedOpportunity] = []
+    for m in JSON_LD_RE.finditer(html):
+        raw = m.group(1).strip()
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            typ = str(node.get("@type") or "").lower()
+            if typ and typ not in ("article", "webpage", "organization", "governmentorganization", "fundingopportunity", "grant"):
+                # Still allow generic nodes with name + url
+                pass
+            name = node.get("name") or node.get("headline")
+            if not name:
+                continue
+            url = node.get("url") or page_url
+            if isinstance(url, dict):
+                url = url.get("url") or page_url
+            desc = node.get("description")
+            items.append(
+                ExtractedOpportunity(
+                    title=str(name)[:500],
+                    funder=str(node.get("funder") or node.get("author") or "")[:255] or None,
+                    source_url=str(url)[:1000],
+                    opportunity_type="grant",
+                    summary=str(desc)[:2000] if desc else None,
+                    evidence_quotes=[str(name)[:300]],
+                )
+            )
+    return items
+
+
+def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
+    """Grants.gov — prefer opportunity titles in listing markup / meta."""
+    out: list[ExtractedOpportunity] = []
+    meta = _meta_map(html)
+    # Search result cards often use data attributes or opp numbers
+    for m in re.finditer(
+        r'data-opp-number=["\']([^"\']+)["\'][^>]*>.*?<(?:h[23]|a)[^>]*>(.*?)</(?:h[23]|a)>',
+        html,
+        re.I | re.S,
+    ):
+        opp_no, title_html = m.group(1), m.group(2)
+        title = clean_text(title_html)
+        if len(title) < 8:
+            continue
+        out.append(
+            ExtractedOpportunity(
+                title=title[:500],
+                funder="U.S. Government (Grants.gov)",
+                source_url=urljoin(page_url, f"/search-results-detail/{opp_no}")[:1000],
+                opportunity_type="grant",
+                evidence_quotes=[f"opp={opp_no}", title[:300]],
+            )
+        )
+    out.extend(_from_json_ld(html, page_url))
+    if not out and meta.get("og:title"):
+        title = meta["og:title"]
+        if re.search(r"grant|funding|opportunity", title, re.I):
+            out.append(
+                ExtractedOpportunity(
+                    title=title[:500],
+                    funder="U.S. Government (Grants.gov)",
+                    source_url=page_url,
+                    opportunity_type="grant",
+                    summary=meta.get("og:description"),
+                    evidence_quotes=[title[:300]],
+                )
+            )
+    if not out:
+        return extract_candidates_from_html(html, page_url)
+    return out[:25]
+
+
+def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
+    out: list[ExtractedOpportunity] = []
+    out.extend(_from_json_ld(html, page_url))
+    # AfDB news/project cards
+    for m in re.finditer(
+        r'<article[^>]*>.*?<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+        html,
+        re.I | re.S,
+    ):
+        href, inner = m.group(1), m.group(2)
+        title = clean_text(inner)
+        if len(title) < 12:
+            continue
+        if not re.search(r"grant|fund|financ|project|tender|opportunity", title, re.I):
+            continue
+        out.append(
+            ExtractedOpportunity(
+                title=title[:500],
+                funder="African Development Bank",
+                source_url=urljoin(page_url, href)[:1000],
+                opportunity_type="grant",
+                evidence_quotes=[title[:300]],
+            )
+        )
+        if len(out) >= 25:
+            break
+    if not out:
+        return extract_candidates_from_html(html, page_url)
+    return out[:25]
+
+
+def parse_world_bank(html: str, page_url: str) -> list[ExtractedOpportunity]:
+    out = _from_json_ld(html, page_url)
+    for item in out:
+        if not item.funder:
+            item.funder = "World Bank"
+    if not out:
+        return extract_candidates_from_html(html, page_url)
+    return out[:25]
+
+
+def parse_ec_europa(html: str, page_url: str) -> list[ExtractedOpportunity]:
+    out = _from_json_ld(html, page_url)
+    for m in re.finditer(
+        r'<a[^>]+href=["\']([^"\']*funding-tenders[^"\']*)["\'][^>]*>(.*?)</a>',
+        html,
+        re.I | re.S,
+    ):
+        href, inner = m.group(1), m.group(2)
+        title = clean_text(inner)
+        if len(title) < 10:
+            continue
+        out.append(
+            ExtractedOpportunity(
+                title=title[:500],
+                funder="European Commission",
+                source_url=urljoin(page_url, href)[:1000],
+                opportunity_type="grant",
+                evidence_quotes=[title[:300]],
+            )
+        )
+    if not out:
+        return extract_candidates_from_html(html, page_url)
+    return out[:25]
+
+
+def parse_by_host(html: str, page_url: str) -> list[ExtractedOpportunity]:
+    host = (urlparse(page_url).hostname or "").lower()
+    if "grants.gov" in host:
+        return parse_grants_gov(html, page_url)
+    if "afdb.org" in host:
+        return parse_afdb(html, page_url)
+    if "worldbank.org" in host:
+        return parse_world_bank(html, page_url)
+    if "europa.eu" in host or host.endswith("ec.europa.eu"):
+        return parse_ec_europa(html, page_url)
+    return extract_candidates_from_html(html, page_url)
