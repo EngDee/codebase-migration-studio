@@ -10,9 +10,9 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.discovery.adapters.network import scan_adapter_source, sources_for_region
-from app.discovery.allowlist import is_url_allowed, load_allowlist
+from app.discovery.allowlist import is_url_allowed, load_allowlist, sources_from_funding_rows
 from app.discovery.parser import parse_opportunity_document
-from app.discovery.registry import ensure_seed_sources, sync_network_sources, upsert_parsed_opportunity
+from app.discovery.registry import ensure_seed_sources, list_enabled_sources, sync_network_sources, upsert_parsed_opportunity
 from app.discovery.schemas import ExtractedOpportunity
 from app.models import ScanRun
 
@@ -77,7 +77,6 @@ async def run_grant_hunter(
     triggered_by: str | None = None,
 ) -> dict:
     """Run discovery. CI: fixtures only. Live: require GRANTPILOT_DISCOVERY_LIVE."""
-    allowlist = load_allowlist()
     created = updated = skipped = 0
     errors: list[str] = []
     batch_count = 0
@@ -104,6 +103,10 @@ async def run_grant_hunter(
 
     await ensure_seed_sources(db)
     await sync_network_sources(db)
+
+    # DB-backed allowlist is authority for live; fixtures still use static + fixture hosts
+    db_sources = await list_enabled_sources(db)
+    allowlist = sources_from_funding_rows(db_sources) if want_live else load_allowlist()
 
     if not want_live:
         names = fixture_names or sorted(p.name for p in FIXTURES_DIR.glob("*") if p.is_file())
@@ -152,7 +155,7 @@ async def run_grant_hunter(
     else:
         sources = sources_for_region(region)
         for src in sources:
-            outcome = await scan_adapter_source(src, live=True)
+            outcome = await scan_adapter_source(src, live=True, allowlist=allowlist)
             batch_count += 1
             if not outcome.success:
                 sources_failed += 1
