@@ -14,10 +14,10 @@ settings = get_settings()
 
 def _should_create_schema_on_startup() -> bool:
     """create_all is for development/test only. Production uses Alembic exclusively."""
-    env = (settings.GRANTPILOT_ENV or "development").lower()
+    # Prefer process env so tests can assert production behaviour without reloading Settings
+    env = (os.getenv("GRANTPILOT_ENV") or settings.GRANTPILOT_ENV or "development").lower()
     if env == "production":
         return False
-    # Explicit override for containers that run alembic in entrypoint
     if os.getenv("GRANTPILOT_SKIP_CREATE_ALL", "").lower() in ("1", "true", "yes"):
         return False
     return env in ("development", "test", "dev")
@@ -32,7 +32,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="GrantPilot AI API",
-    version="0.4.1",
+    version="0.4.2",
     description="Isolated multi-tenant backend. Not connected to CCAK.",
     lifespan=lifespan,
 )

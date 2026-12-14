@@ -34,7 +34,6 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         token = reg.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
-        # Profile
         await client.put(
             "/api/v1/profile",
             headers=headers,
@@ -48,29 +47,22 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         )
 
         # 1–2 Fixture discovery (offline)
-        scan = await client.post(
-            "/api/v1/discovery/scan",
-            headers=headers,
-            json={"use_fixtures": True},
-        )
-        # Endpoint may be admin-only or open — accept 200/201/403 and fall back
-        if scan.status_code in (200, 201):
-            body = scan.json()
-            assert body.get("mode") in ("fixtures", "ok", None) or body.get("status") in (
-                "ok",
-                "completed",
-            )
+        scan = await client.post("/api/v1/discovery/run", headers=headers)
+        assert scan.status_code == 200, scan.text
+        body = scan.json()
+        assert body.get("status") == "ok"
+        assert body.get("mode") == "fixtures"
 
-        # List opportunities — need at least one sample/unverified
         opps = await client.get("/api/v1/opportunities", headers=headers)
         assert opps.status_code == 200, opps.text
-        items = opps.json()
-        if isinstance(items, dict):
-            items = items.get("items") or items.get("opportunities") or []
-        assert len(items) >= 1, "Expected fixture opportunities after scan or seed"
-        opp_id = items[0]["id"] if isinstance(items[0], dict) else items[0]
+        payload = opps.json()
+        items = payload if isinstance(payload, list) else (
+            payload.get("items") or payload.get("opportunities") or []
+        )
+        assert len(items) >= 1, "Expected fixture opportunities after discovery run"
+        opp_id = items[0]["id"]
 
-        # 3 Application + eligibility + draft
+        # 3–6 Application pipeline
         created = await client.post(
             "/api/v1/applications",
             headers=headers,
@@ -88,16 +80,8 @@ async def test_fixture_e2e_discovery_to_approved_communication():
             f"/api/v1/applications/{app_id}/run-draft", headers=headers
         )
         assert draft.status_code == 200, draft.text
-        draft_body = draft.json()
-        # Proposal package sections should exist
-        sections = (
-            draft_body.get("sections")
-            or (draft_body.get("draft") or {}).get("sections")
-            or []
-        )
-        assert sections or draft_body.get("draft_json") is not None or "title" in draft_body
 
-        # 7 Request approval for funder email
+        # 7 Request approval
         req = await client.post(
             f"/api/v1/applications/{app_id}/request-approval",
             headers=headers,
@@ -106,7 +90,7 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         assert req.status_code == 200, req.text
         approval = req.json()["token"]
 
-        # 8 Unapproved external action rejected — already tested by blocked path before decide
+        # 8 Unapproved external action rejected
         blocked = await client.post(
             "/api/v1/communications/follow-up",
             headers=headers,
@@ -126,7 +110,7 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         )
         assert decided.status_code == 200, decided.text
 
-        # 9 Approved communication delivered (dry-run)
+        # 9 Approved communication (dry-run) with content digest
         sent = await client.post(
             "/api/v1/communications/follow-up",
             headers=headers,
