@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
+from datetime import datetime, timezone
 
 from celery import Celery
 from celery.schedules import crontab
+from sqlalchemy import select, update
 
 from app.services.safety import (
     assert_not_automated_portal_action,
@@ -65,6 +68,115 @@ def _run_async(coro):
     return asyncio.run(coro)
 
 
+def _content_digest(to_addresses: list[str], subject: str, body: str) -> str:
+    material = "|".join(
+        [
+            ",".join(sorted(a.strip().lower() for a in to_addresses)),
+            (subject or "").strip(),
+            (body or "").strip(),
+        ]
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+async def _authorize_and_redeem_communication(payload: dict) -> dict:
+    """Independently verify persisted approval; single-use redeem prevents replay.
+
+    Does NOT trust approval_already_consumed Boolean from the queue payload.
+    """
+    from app.db import SessionLocal
+    from app.models import Application, ApprovalToken
+    from app.workflow import _as_utc
+
+    token_id = (payload.get("approval_token_id") or "").strip()
+    application_id = (payload.get("application_id") or "").strip()
+    organisation_id = (payload.get("organisation_id") or "").strip()
+    action = (payload.get("action") or "send_funder_email").strip()
+    to_addresses = list(payload.get("to_addresses") or [])
+    subject = str(payload.get("subject") or "")
+    body = str(payload.get("body") or "")
+
+    if not token_id or not application_id or not organisation_id:
+        return {
+            "status": "rejected",
+            "detail": "approval_token_id, application_id, and organisation_id are required",
+        }
+    if action != "send_funder_email":
+        return {"status": "rejected", "detail": f"Unsupported communication action: {action}"}
+
+    expected_digest = _content_digest(to_addresses, subject, body)
+    claimed_digest = (payload.get("content_digest") or "").strip()
+    if claimed_digest and claimed_digest != expected_digest:
+        return {"status": "rejected", "detail": "content_digest mismatch"}
+
+    async with SessionLocal() as db:
+        token = await db.get(ApprovalToken, token_id)
+        if not token:
+            return {"status": "rejected", "detail": "Approval token not found"}
+
+        if token.organisation_id != organisation_id:
+            return {"status": "rejected", "detail": "Token organisation mismatch"}
+        if token.application_id != application_id:
+            return {"status": "rejected", "detail": "Token application mismatch"}
+        if token.action != action:
+            return {"status": "rejected", "detail": f"Token action is {token.action}, not {action}"}
+
+        if token.status == "delivered":
+            return {"status": "rejected", "detail": "Approval already redeemed (replay blocked)"}
+        if token.status == "revoked":
+            return {"status": "rejected", "detail": "Approval token revoked"}
+        if token.status == "expired":
+            return {"status": "rejected", "detail": "Approval token expired"}
+        if token.status != "consumed":
+            return {
+                "status": "rejected",
+                "detail": (
+                    f"Token status must be consumed (API must consume first); got {token.status}. "
+                    "Boolean approval_already_consumed is ignored."
+                ),
+            }
+
+        expires = _as_utc(token.expires_at)
+        if expires and expires < datetime.now(timezone.utc):
+            token.status = "expired"
+            await db.commit()
+            return {"status": "rejected", "detail": "Approval token expired"}
+
+        if getattr(token, "content_digest", None):
+            if token.content_digest != expected_digest:
+                return {"status": "rejected", "detail": "Stored content_digest does not match payload"}
+
+        app_row = await db.get(Application, application_id)
+        if not app_row or app_row.organisation_id != organisation_id:
+            return {"status": "rejected", "detail": "Application not found for organisation"}
+        if app_row.status not in ("approved", "submitted"):
+            return {
+                "status": "rejected",
+                "detail": f"Application status {app_row.status} is not eligible for funder email",
+            }
+
+        # Single-use atomic redeem: consumed -> delivered
+        now = datetime.now(timezone.utc)
+        upd = await db.execute(
+            update(ApprovalToken)
+            .where(
+                ApprovalToken.id == token.id,
+                ApprovalToken.status == "consumed",
+            )
+            .values(status="delivered", decided_at=token.decided_at or now)
+        )
+        if upd.rowcount != 1:
+            await db.rollback()
+            return {"status": "rejected", "detail": "Failed to redeem token (concurrent replay)"}
+        await db.commit()
+
+    return {
+        "status": "authorized",
+        "approval_token_id": token_id,
+        "content_digest": expected_digest,
+    }
+
+
 @celery_app.task(name="app.workers.run_discovery", bind=True, max_retries=2)
 def run_discovery(
     self,
@@ -77,7 +189,6 @@ def run_discovery(
 
     Defaults to fixtures (offline). Live requires GRANTPILOT_DISCOVERY_LIVE.
     """
-    # Hard gate: scheduled jobs stay offline unless env allows live AND caller asks
     force_fixtures = scheduled_discovery_must_use_fixtures()
     if force_fixtures:
         use_fixtures = True
@@ -110,7 +221,7 @@ def run_discovery(
 
 @celery_app.task(name="app.workers.send_communication")
 def send_communication(payload: dict | None = None) -> dict:
-    """Queue-friendly email send. Requires prior approval consume on API path."""
+    """Queue-friendly email send after independent DB approval verification."""
     payload = payload or {}
     action = payload.get("action") or "send_funder_email"
     try:
@@ -118,16 +229,10 @@ def send_communication(payload: dict | None = None) -> dict:
     except PermissionError as exc:
         return {"status": "rejected", "detail": str(exc)}
 
-    if not payload.get("approval_already_consumed"):
-        return {
-            "status": "rejected",
-            "detail": "Communications worker requires API path that consumes approval token first",
-        }
-    if not payload.get("approval_token_id"):
-        return {
-            "status": "rejected",
-            "detail": "approval_token_id required after consume",
-        }
+    # Intentionally ignore approval_already_consumed — verify persisted record only.
+    auth = _run_async(_authorize_and_redeem_communication(payload))
+    if auth.get("status") != "authorized":
+        return auth
 
     from app.services.email import send_email
 
@@ -142,6 +247,7 @@ def send_communication(payload: dict | None = None) -> dict:
         "message_id": result.message_id,
         "to": result.to_addresses,
         "approval_token_id": payload.get("approval_token_id"),
+        "content_digest": auth.get("content_digest"),
     }
 
 
