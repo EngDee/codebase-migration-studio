@@ -1,4 +1,4 @@
-"""Allowlisted HTTP GET for discovery — SSRF-hardened, no CAPTCHA/MFA bypass."""
+"""Allowlisted HTTP for discovery — SSRF-hardened, no CAPTCHA/MFA bypass."""
 from __future__ import annotations
 
 import ipaddress
@@ -74,7 +74,7 @@ def _host_resolves_to_blocked(hostname: str) -> bool:
     return False
 
 
-def validate_public_https_url(url: str) -> str | None:
+def validate_public_https_url(url: str, *, check_dns: bool = True) -> str | None:
     """Return error code if URL is unsafe; None if OK."""
     parsed = urlparse(url)
     if parsed.scheme not in ("https",):
@@ -84,13 +84,12 @@ def validate_public_https_url(url: str) -> str | None:
         return "missing_host"
     if host in METADATA_HOSTS:
         return "metadata_host_blocked"
-    # Literal IP in URL
     try:
         if _is_blocked_ip(host):
             return "private_ip_blocked"
     except Exception:
         pass
-    if _host_resolves_to_blocked(host):
+    if check_dns and _host_resolves_to_blocked(host):
         return "resolved_private_or_blocked"
     return None
 
@@ -101,7 +100,11 @@ async def fetch_allowlisted_url(
     allowlist: list[dict] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     client: httpx.AsyncClient | None = None,
+    method: str = "GET",
+    json_body: dict | None = None,
+    skip_dns_check: bool = False,
 ) -> FetchResult:
+    """Allowlisted GET/POST. skip_dns_check is for unit tests with MockTransport only."""
     sources = allowlist if allowlist is not None else load_allowlist()
     if not is_url_allowed(url, sources):
         return FetchResult(
@@ -112,71 +115,74 @@ async def fetch_allowlisted_url(
             error="url_not_allowlisted",
         )
 
-    ssrf = validate_public_https_url(url)
+    ssrf = validate_public_https_url(url, check_dns=not skip_dns_check)
     if ssrf:
         return FetchResult(url=url, status_code=0, content_type="", body="", error=ssrf)
 
     owns_client = client is None
 
     def _redirect_hook(request: httpx.Request) -> None:
-        # Validate every hop (including redirects)
         hop = str(request.url)
         if not is_url_allowed(hop, sources):
             raise httpx.RequestError(f"redirect_not_allowlisted:{hop}", request=request)
-        err = validate_public_https_url(hop)
+        err = validate_public_https_url(hop, check_dns=not skip_dns_check)
         if err:
             raise httpx.RequestError(f"redirect_ssrf:{err}:{hop}", request=request)
 
     client = client or httpx.AsyncClient(
         follow_redirects=True,
         timeout=timeout,
-        headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/json,*/*"},
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/json,*/*",
+        },
         event_hooks={"request": [_redirect_hook]},
         max_redirects=5,
     )
     try:
-        async with client.stream("GET", url) as resp:
-            # Final URL after redirects
-            final_url = str(resp.url)
-            if not is_url_allowed(final_url, sources):
-                return FetchResult(
-                    url=final_url,
-                    status_code=resp.status_code,
-                    content_type="",
-                    body="",
-                    error="final_url_not_allowlisted",
-                )
-            ferr = validate_public_https_url(final_url)
-            if ferr:
-                return FetchResult(
-                    url=final_url,
-                    status_code=resp.status_code,
-                    content_type="",
-                    body="",
-                    error=ferr,
-                )
-            ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in resp.aiter_bytes():
-                total += len(chunk)
-                if total > MAX_BODY_BYTES:
-                    return FetchResult(
-                        url=final_url,
-                        status_code=resp.status_code,
-                        content_type=ctype,
-                        body="",
-                        error="body_too_large",
-                    )
-                chunks.append(chunk)
-            text = b"".join(chunks).decode("utf-8", errors="replace")
+        # Non-streaming GET/POST so MockTransport and size caps both work.
+        if method.upper() == "POST":
+            resp = await client.post(url, json=json_body or {})
+        else:
+            resp = await client.get(url)
+
+        final_url = str(resp.url)
+        if not is_url_allowed(final_url, sources):
+            return FetchResult(
+                url=final_url,
+                status_code=resp.status_code,
+                content_type="",
+                body="",
+                error="final_url_not_allowlisted",
+            )
+        ferr = validate_public_https_url(final_url, check_dns=not skip_dns_check)
+        if ferr:
+            return FetchResult(
+                url=final_url,
+                status_code=resp.status_code,
+                content_type="",
+                body="",
+                error=ferr,
+            )
+
+        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
+        raw = resp.content or b""
+        if len(raw) > MAX_BODY_BYTES:
             return FetchResult(
                 url=final_url,
                 status_code=resp.status_code,
                 content_type=ctype,
-                body=text,
-                error=None if resp.is_success else f"http_{resp.status_code}",
+                body="",
+                error="body_too_large",
             )
+        text = raw.decode("utf-8", errors="replace")
+        return FetchResult(
+            url=final_url,
+            status_code=resp.status_code,
+            content_type=ctype,
+            body=text,
+            error=None if resp.is_success else f"http_{resp.status_code}",
+        )
     except httpx.TimeoutException:
         return FetchResult(url=url, status_code=0, content_type="", body="", error="timeout")
     except httpx.HTTPError as exc:
