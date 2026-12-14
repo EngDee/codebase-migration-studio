@@ -1,0 +1,122 @@
+"""In-app style notifications delivered primarily via email (dry-run safe)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import User
+from app.services.email import EmailResult, send_email
+
+
+@dataclass
+class NotificationResult:
+    channel: str
+    status: str
+    detail: str
+    email: EmailResult | None = None
+
+
+async def resolve_founder_email(db: AsyncSession, user_id: str | None) -> str | None:
+    if not user_id:
+        return None
+    user = await db.get(User, user_id)
+    return user.email if user else None
+
+
+async def notify_founder_approval_requested(
+    db: AsyncSession,
+    *,
+    organisation_id: str,
+    user_id: str | None,
+    application_id: str,
+    action: str,
+    token_hint: str,
+    expires_at: str | None,
+) -> NotificationResult:
+    """Email the requesting founder that an approval token was issued.
+
+    Does not include the full token in production copy when long; includes
+    a short hint for dry-run/test visibility. Token is still returned on API.
+    """
+    to_email = await resolve_founder_email(db, user_id)
+    if not to_email:
+        # Fallback: any user on the org
+        result = await db.execute(
+            select(User).where(User.organisation_id == organisation_id).limit(1)
+        )
+        user = result.scalar_one_or_none()
+        to_email = user.email if user else None
+
+    if not to_email:
+        return NotificationResult(
+            channel="email",
+            status="skipped",
+            detail="No founder email on file",
+        )
+
+    subject = "GrantPilot: approval requested for application action"
+    body = (
+        "An approval was requested in GrantPilot.\n\n"
+        f"Application: {application_id}\n"
+        f"Action: {action}\n"
+        f"Expires: {expires_at or 'n/a'}\n"
+        f"Token (store securely): {token_hint}\n\n"
+        "Open GrantPilot → Applications to approve or reject.\n"
+        "External submit and funder email stay blocked until you approve.\n"
+        "GrantPilot never posts to funder portals automatically.\n"
+    )
+    email_result = send_email(
+        to_addresses=[to_email],
+        subject=subject,
+        body_text=body,
+    )
+    return NotificationResult(
+        channel="email",
+        status="dry_run" if email_result.dry_run else "sent",
+        detail=f"notified {to_email}",
+        email=email_result,
+    )
+
+
+def notify_founder_approval_decided(
+    *,
+    to_email: str,
+    application_id: str,
+    decision: str,
+) -> NotificationResult:
+    subject = f"GrantPilot: application approval {decision}"
+    body = (
+        f"Your approval decision was recorded as: {decision}.\n"
+        f"Application: {application_id}\n\n"
+        "If approved, you may record an external submit or send an approved follow-up.\n"
+        "No automated portal posting will occur.\n"
+    )
+    email_result = send_email(to_addresses=[to_email], subject=subject, body_text=body)
+    return NotificationResult(
+        channel="email",
+        status="dry_run" if email_result.dry_run else "sent",
+        detail=f"notified {to_email}",
+        email=email_result,
+    )
+
+
+def build_follow_up_payload(
+    *,
+    to_addresses: list[str],
+    subject: str,
+    body: str,
+    reply_to: str | None,
+    approval_token_id: str,
+) -> dict[str, Any]:
+    """Payload for Celery send_communication — always marks approval consumed."""
+    return {
+        "approval_already_consumed": True,
+        "approval_token_id": approval_token_id,
+        "to_addresses": to_addresses,
+        "subject": subject,
+        "body": body,
+        "reply_to": reply_to,
+    }

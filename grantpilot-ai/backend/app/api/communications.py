@@ -1,6 +1,7 @@
 """Funder follow-up email — requires approved send_funder_email token."""
 from __future__ import annotations
 
+import os
 import re
 
 from fastapi import APIRouter, HTTPException
@@ -9,6 +10,8 @@ from pydantic import BaseModel, EmailStr, Field
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import FundingOpportunity
 from app.services.email import send_email
+from app.services.notifications import build_follow_up_payload
+from app.services.safety import assert_not_automated_portal_action
 from app.workflow import consume_approval_for_external_action, get_org_application
 
 router = APIRouter(prefix="/api/v1/communications", tags=["communications"])
@@ -22,17 +25,22 @@ class FollowUpEmailIn(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=10, max_length=20000)
     reply_to: EmailStr | None = None
+    # When true and Redis/Celery available, enqueue after token consume
+    use_queue: bool = False
 
 
 @router.post("/follow-up")
 async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSession):
     """Send follow-up only after founder-approved token for send_funder_email."""
+    assert_not_automated_portal_action("portal_submit")
+
     if not _EMAIL_RE.match(str(body.to_email)):
         raise HTTPException(status_code=400, detail="Invalid recipient email")
 
     app = await get_org_application(db, body.application_id, ctx["organisation_id"])
     opp = await db.get(FundingOpportunity, app.opportunity_id)
 
+    # Atomic consume — no send without this
     token = await consume_approval_for_external_action(
         db,
         application_id=app.id,
@@ -40,7 +48,6 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         action="send_funder_email",
     )
 
-    # Safety: never claim submission in automated voice
     subject = body.subject.strip()
     if "submitted on your behalf" in subject.lower():
         raise HTTPException(status_code=400, detail="Subject must not claim automated submission")
@@ -52,30 +59,64 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
     if opp:
         footer += f"\nOpportunity reference: {opp.title}"
 
-    try:
-        result = send_email(
-            to_addresses=[str(body.to_email)],
-            subject=subject,
-            body_text=body.body.strip() + footer,
-            reply_to=str(body.reply_to) if body.reply_to else None,
-        )
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=f"Email send failed: {exc}") from exc
+    body_text = body.body.strip() + footer
+    reply_to = str(body.reply_to) if body.reply_to else None
+
+    queued = False
+    queue_id = None
+    if body.use_queue and os.getenv("GRANTPILOT_REDIS_URL"):
+        try:
+            from app.workers import send_communication
+
+            payload = build_follow_up_payload(
+                to_addresses=[str(body.to_email)],
+                subject=subject,
+                body=body_text,
+                reply_to=reply_to,
+                approval_token_id=token.id,
+            )
+            async_result = send_communication.delay(payload)
+            queued = True
+            queue_id = str(async_result.id)
+            result_status = "queued"
+            message_id = None
+            dry_run = None
+        except Exception:
+            # Fall back to inline send if broker unavailable
+            queued = False
+
+    if not queued:
+        try:
+            result = send_email(
+                to_addresses=[str(body.to_email)],
+                subject=subject,
+                body_text=body_text,
+                reply_to=reply_to,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=f"Email send failed: {exc}") from exc
+        result_status = "sent" if not result.dry_run else "dry_run"
+        message_id = result.message_id
+        dry_run = result.dry_run
 
     await write_audit(
         db,
         "communication.follow_up",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"to={body.to_email};message_id={result.message_id};token={token.id};dry_run={result.dry_run}",
+        f"to={body.to_email};status={result_status};token={token.id};queue={queue_id or ''}",
     )
     await db.commit()
 
     return {
-        "status": "sent" if not result.dry_run else "dry_run",
-        "message_id": result.message_id,
-        "to": result.to_addresses,
-        "subject": result.subject,
+        "status": result_status,
+        "message_id": message_id,
+        "queued": queued,
+        "queue_id": queue_id,
+        "to": [str(body.to_email)],
+        "subject": subject,
         "approval_token_id": token.id,
+        "approval_token_status": "consumed",
         "application_id": app.id,
+        "dry_run": dry_run,
     }

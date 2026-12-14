@@ -12,7 +12,12 @@ from app.agents.proposal import draft_proposal
 from app.agents.quality import review_draft
 from app.agents.schemas import DocumentSnapshot, OpportunitySnapshot, ProfileSnapshot
 from app.deps import CurrentContext, DbSession, write_audit
-from app.models import Application, Document, FundingOpportunity, StartupProfile
+from app.models import Application, Document, FundingOpportunity, StartupProfile, User
+from app.services.notifications import (
+    notify_founder_approval_decided,
+    notify_founder_approval_requested,
+)
+from app.services.safety import assert_not_automated_portal_action
 from app.workflow import (
     advance_application,
     consume_approval_for_external_action,
@@ -166,6 +171,11 @@ async def request_approval(
     ctx: CurrentContext,
     db: DbSession,
 ):
+    try:
+        assert_not_automated_portal_action(body.action)
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     app = await get_org_application(db, application_id, ctx["organisation_id"])
     if app.quality_json:
         quality = json.loads(app.quality_json)
@@ -183,12 +193,21 @@ async def request_approval(
         action=body.action,
         requested_by=ctx["user_id"],
     )
+    note = await notify_founder_approval_requested(
+        db,
+        organisation_id=ctx["organisation_id"],
+        user_id=ctx["user_id"],
+        application_id=app.id,
+        action=token.action,
+        token_hint=token.token,
+        expires_at=token.expires_at.isoformat() if token.expires_at else None,
+    )
     await write_audit(
         db,
         "application.request_approval",
         ctx["organisation_id"],
         ctx["user_id"],
-        token.id,
+        f"{token.id};notify={note.status}",
     )
     await db.commit()
     return {
@@ -197,6 +216,11 @@ async def request_approval(
         "token": token.token,
         "action": token.action,
         "expires_at": token.expires_at.isoformat() if token.expires_at else None,
+        "founder_notification": {
+            "status": note.status,
+            "detail": note.detail,
+            "channel": note.channel,
+        },
     }
 
 
@@ -209,6 +233,13 @@ async def approval_decide(body: ApprovalDecideIn, ctx: CurrentContext, db: DbSes
         decide=body.decide,
         decided_by=ctx["user_id"],
     )
+    user = await db.get(User, ctx["user_id"]) if ctx.get("user_id") else None
+    if user and user.email:
+        notify_founder_approval_decided(
+            to_email=user.email,
+            application_id=row.application_id,
+            decision=body.decide,
+        )
     await write_audit(
         db,
         f"application.approval_{body.decide}",
@@ -232,7 +263,8 @@ async def external_submit(
     ctx: CurrentContext,
     db: DbSession,
 ):
-    """v1: marks submitted only after approved token consumed — no portal automation."""
+    """Record human-led submit only after approved token consumed — no portal automation."""
+    assert_not_automated_portal_action("portal_submit")  # documents intent; raises if misused
     token = await consume_approval_for_external_action(
         db,
         application_id=application_id,
@@ -246,11 +278,17 @@ async def external_submit(
         "application.external_submit",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"token={token.id};note={body.note or ''}",
+        f"token={token.id};note={body.note or ''};portal_automation=false",
     )
     await db.commit()
     return {
         "status": "submitted",
         "application_id": app.id,
-        "detail": "Recorded as submitted after founder approval. No automated portal submit in v1.",
+        "approval_token_id": token.id,
+        "approval_token_status": "consumed",
+        "portal_automation": False,
+        "detail": (
+            "Recorded as submitted after founder approval token was consumed. "
+            "No automated portal submit — founder completes any funder site steps manually."
+        ),
     }
