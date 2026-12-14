@@ -10,7 +10,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import FundingOpportunity
 from app.services.email import send_email
-from app.services.notifications import build_follow_up_payload
+from app.services.notifications import build_follow_up_payload, communication_content_digest
 from app.workflow import consume_approval_for_external_action, get_org_application
 
 router = APIRouter(prefix="/api/v1/communications", tags=["communications"])
@@ -37,14 +37,6 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
     app = await get_org_application(db, body.application_id, ctx["organisation_id"])
     opp = await db.get(FundingOpportunity, app.opportunity_id)
 
-    # Atomic consume — no send without this
-    token = await consume_approval_for_external_action(
-        db,
-        application_id=app.id,
-        organisation_id=ctx["organisation_id"],
-        action="send_funder_email",
-    )
-
     subject = body.subject.strip()
     if "submitted on your behalf" in subject.lower():
         raise HTTPException(status_code=400, detail="Subject must not claim automated submission")
@@ -58,6 +50,17 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
 
     body_text = body.body.strip() + footer
     reply_to = str(body.reply_to) if body.reply_to else None
+    to_addresses = [str(body.to_email)]
+    content_digest = communication_content_digest(to_addresses, subject, body_text)
+
+    # Atomic consume bound to exact recipient/subject/body digest
+    token = await consume_approval_for_external_action(
+        db,
+        application_id=app.id,
+        organisation_id=ctx["organisation_id"],
+        action="send_funder_email",
+        content_digest=content_digest,
+    )
 
     queued = False
     queue_id = None
@@ -66,11 +69,13 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
             from app.workers import send_communication
 
             payload = build_follow_up_payload(
-                to_addresses=[str(body.to_email)],
+                to_addresses=to_addresses,
                 subject=subject,
                 body=body_text,
                 reply_to=reply_to,
                 approval_token_id=token.id,
+                application_id=app.id,
+                organisation_id=ctx["organisation_id"],
             )
             async_result = send_communication.delay(payload)
             queued = True
@@ -84,7 +89,7 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
     if not queued:
         try:
             result = send_email(
-                to_addresses=[str(body.to_email)],
+                to_addresses=to_addresses,
                 subject=subject,
                 body_text=body_text,
                 reply_to=reply_to,
@@ -100,7 +105,7 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         "communication.follow_up",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"to={body.to_email};status={result_status};token={token.id};queue={queue_id or ''}",
+        f"to={body.to_email};status={result_status};token={token.id};digest={content_digest[:16]};queue={queue_id or ''}",
     )
     await db.commit()
 
@@ -109,10 +114,11 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         "message_id": message_id,
         "queued": queued,
         "queue_id": queue_id,
-        "to": [str(body.to_email)],
+        "to": to_addresses,
         "subject": subject,
         "approval_token_id": token.id,
         "approval_token_status": "consumed",
+        "content_digest": content_digest,
         "application_id": app.id,
         "dry_run": dry_run,
     }

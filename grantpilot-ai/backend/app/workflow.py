@@ -164,8 +164,13 @@ async def consume_approval_for_external_action(
     application_id: str,
     organisation_id: str,
     action: str,
+    content_digest: str | None = None,
 ) -> ApprovalToken:
-    """Atomically consume one approved token — resists concurrent double-spend."""
+    """Atomically consume one approved token — resists concurrent double-spend.
+
+    For send_funder_email, content_digest binds the consume to exact
+    recipient/subject/body so workers can reject payload substitution.
+    """
     if action not in EXTERNAL_ACTIONS:
         raise HTTPException(status_code=400, detail="Not an external action")
 
@@ -174,6 +179,12 @@ async def consume_approval_for_external_action(
         raise HTTPException(
             status_code=403,
             detail="Application is not approved for external actions",
+        )
+
+    if action == "send_funder_email" and not (content_digest or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="content_digest is required when consuming send_funder_email",
         )
 
     result = await db.execute(
@@ -197,13 +208,17 @@ async def consume_approval_for_external_action(
         raise HTTPException(status_code=403, detail="Approval token expired")
 
     now = datetime.now(timezone.utc)
+    values: dict = {"status": "consumed", "decided_at": token.decided_at or now}
+    if content_digest:
+        values["content_digest"] = content_digest.strip()
+
     upd = await db.execute(
         update(ApprovalToken)
         .where(
             ApprovalToken.id == token.id,
             ApprovalToken.status == "approved",
         )
-        .values(status="consumed", decided_at=token.decided_at or now)
+        .values(**values)
     )
     if upd.rowcount != 1:
         raise HTTPException(
