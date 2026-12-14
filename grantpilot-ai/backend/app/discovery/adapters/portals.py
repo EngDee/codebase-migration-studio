@@ -36,67 +36,53 @@ def _parse_grants_date(value: str | None) -> datetime | None:
     if not value or not str(value).strip():
         return None
     raw = str(value).strip()
-    for fmt in ("%m%d%Y", "%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%SZ"):
+    for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m%d%Y", "%Y-%m-%dT%H:%M:%SZ"):
         try:
-            dt = datetime.strptime(raw.replace("Z", "+0000"), fmt.replace("%z", "%z") if "%z" in fmt else fmt)
+            dt = datetime.strptime(raw[:19] if "T" in raw else raw, fmt)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt
         except ValueError:
             continue
-    # Grants.gov often uses MMDDYYYY
-    if re.fullmatch(r"\d{8}", raw):
-        try:
-            return datetime.strptime(raw, "%m%d%Y").replace(tzinfo=timezone.utc)
-        except ValueError:
-            return None
     return None
 
 
 def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
-    """Parse official Grants.gov Search2 JSON into open_call records."""
+    """Parse official Grants.gov Search2 JSON into open_call records.
+
+    Response shape (official): { errorcode, data: { hitCount, oppHits: [...] } }
+    """
     out: list[ExtractedOpportunity] = []
-    hits = payload.get("oppHits") or payload.get("data") or []
-    if isinstance(payload.get("errorcode"), str) and payload.get("errorcode") not in ("", "0"):
-        return out
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    hits = data.get("oppHits") or payload.get("oppHits") or []
     if not isinstance(hits, list):
         return out
 
     for hit in hits[:25]:
         if not isinstance(hit, dict):
             continue
-        title = (hit.get("title") or hit.get("opportunityTitle") or "").strip()
+        title = unescape((hit.get("title") or hit.get("opportunityTitle") or "").strip())
         if len(title) < 5:
             continue
-        number = hit.get("number") or hit.get("opportunityNumber") or hit.get("id")
+        number = hit.get("number") or hit.get("opportunityNumber")
         opp_id = hit.get("id") or number
-        # Official detail URL pattern used by Grants.gov
-        if number:
-            source_url = f"https://www.grants.gov/search-results-detail/{opp_id}"
-            application_url = source_url
-        else:
-            source_url = f"https://www.grants.gov/search-results-detail/{opp_id}"
-            application_url = source_url
+        source_url = f"https://www.grants.gov/search-results-detail/{opp_id}"
 
-        agency = hit.get("agencyName") or hit.get("agencyCode") or hit.get("agency")
+        agency = hit.get("agencyName") or hit.get("agency") or hit.get("agencyCode")
         status = (hit.get("oppStatus") or hit.get("status") or "").lower()
-        # Only treat posted/forecasted as open_call candidates
         record_type = "open_call" if status in ("posted", "forecasted", "open", "") else "other"
 
-        close_raw = hit.get("closeDate") or hit.get("closingDate") or hit.get("closeDateStr")
-        open_raw = hit.get("openDate") or hit.get("openingDate") or hit.get("openDateStr")
-        deadline = _parse_grants_date(str(close_raw) if close_raw is not None else None)
-        published = _parse_grants_date(str(open_raw) if open_raw is not None else None)
+        deadline = _parse_grants_date(hit.get("closeDate") or hit.get("closingDate"))
+        published = _parse_grants_date(hit.get("openDate") or hit.get("openingDate"))
 
-        cfda = hit.get("cfdaList") or hit.get("cfda")
-        elig = hit.get("eligibilities") or hit.get("applicantTypes")
+        cfda = hit.get("cfdaList") or hit.get("alnist") or hit.get("cfda")
         summary_bits = []
         if number:
             summary_bits.append(f"Opportunity number: {number}.")
         if status:
             summary_bits.append(f"Status: {status}.")
         if cfda:
-            summary_bits.append(f"CFDA: {cfda}.")
+            summary_bits.append(f"CFDA/ALN: {cfda}.")
 
         evidence = [title[:300]]
         if number:
@@ -109,14 +95,13 @@ def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
                 title=title[:500],
                 funder=str(agency)[:255] if agency else "U.S. Government (Grants.gov)",
                 source_url=source_url[:1000],
-                application_url=application_url[:1000],
+                application_url=source_url[:1000],
                 opportunity_type="grant",
                 record_type=record_type,  # type: ignore[arg-type]
                 deadline=deadline,
                 published_at=published,
                 countries="US",
                 summary=" ".join(summary_bits)[:2000] or None,
-                eligibility_text=str(elig)[:2000] if elig else None,
                 evidence_quotes=evidence,
             )
         )
@@ -220,7 +205,6 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
 
 
 def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
-    """AfDB portfolio tables — classified as project_portfolio, not open_call."""
     out: list[ExtractedOpportunity] = []
     seen: set[str] = set()
 

@@ -3,7 +3,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.db import Base, SessionLocal, engine, init_db
+from app.db import Base, engine, init_db
 from app.main import app
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
 
@@ -46,7 +46,6 @@ async def test_fixture_e2e_discovery_to_approved_communication():
             },
         )
 
-        # 1–2 Fixture discovery (offline)
         scan = await client.post("/api/v1/discovery/run", headers=headers)
         assert scan.status_code == 200, scan.text
         body = scan.json()
@@ -62,7 +61,6 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         assert len(items) >= 1, "Expected fixture opportunities after discovery run"
         opp_id = items[0]["id"]
 
-        # 3–6 Application pipeline
         created = await client.post(
             "/api/v1/applications",
             headers=headers,
@@ -81,16 +79,21 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         )
         assert draft.status_code == 200, draft.text
 
-        # 7 Request approval
+        subject = "Question about application process"
+        msg_body = "Hello, we are preparing materials and would like to confirm documentation."
         req = await client.post(
             f"/api/v1/applications/{app_id}/request-approval",
             headers=headers,
-            json={"action": "send_funder_email"},
+            json={
+                "action": "send_funder_email",
+                "to_email": "funder@example.org",
+                "subject": subject,
+                "body": msg_body,
+            },
         )
         assert req.status_code == 200, req.text
         approval = req.json()["token"]
 
-        # 8 Unapproved external action rejected
         blocked = await client.post(
             "/api/v1/communications/follow-up",
             headers=headers,
@@ -110,15 +113,14 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         )
         assert decided.status_code == 200, decided.text
 
-        # 9 Approved communication (dry-run) with content digest
         sent = await client.post(
             "/api/v1/communications/follow-up",
             headers=headers,
             json={
                 "application_id": app_id,
                 "to_email": "funder@example.org",
-                "subject": "Question about application process",
-                "body": "Hello, we are preparing materials and would like to confirm documentation.",
+                "subject": subject,
+                "body": msg_body,
             },
         )
         assert sent.status_code == 200, sent.text

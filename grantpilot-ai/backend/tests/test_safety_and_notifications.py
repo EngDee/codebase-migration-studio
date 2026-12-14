@@ -25,6 +25,7 @@ async def prepare_db():
                 title="[SAMPLE] Safety Grant",
                 funder="Fixture",
                 opportunity_type="grant",
+                record_type="open_call",
                 summary=(
                     "Climate projects in Kenya for early stage teams with enough summary depth "
                     "for eligibility and draft quality tests to pass."
@@ -155,10 +156,17 @@ async def test_follow_up_after_approved_token():
         app_id = created.json()["id"]
         await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
         await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+        subject = "Follow up on our application"
+        body = "We wanted to share additional context about our cooperative."
         req = await client.post(
             f"/api/v1/applications/{app_id}/request-approval",
             headers=headers,
-            json={"action": "send_funder_email"},
+            json={
+                "action": "send_funder_email",
+                "to_email": "funder@example.org",
+                "subject": subject,
+                "body": body,
+            },
         )
         assert req.status_code == 200, req.text
         approval = req.json()["token"]
@@ -173,8 +181,8 @@ async def test_follow_up_after_approved_token():
             json={
                 "application_id": app_id,
                 "to_email": "funder@example.org",
-                "subject": "Follow up on our application",
-                "body": "We wanted to share additional context about our cooperative.",
+                "subject": subject,
+                "body": body,
             },
         )
         assert sent.status_code == 200, sent.text

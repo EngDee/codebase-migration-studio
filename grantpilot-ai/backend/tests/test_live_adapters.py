@@ -1,8 +1,6 @@
 """Allowlist, extract, and live hunter with mocked HTTP."""
 from __future__ import annotations
 
-import json
-
 import pytest
 import pytest_asyncio
 import httpx
@@ -54,45 +52,40 @@ async def test_live_hunter_with_mock_transport(monkeypatch):
     """Deterministic mock of Grants.gov Search2 JSON → persisted open_call rows."""
     payload = {
         "errorcode": 0,
-        "hitCount": 1,
-        "oppHits": [
-            {
-                "id": "999001",
-                "number": "TEST-CLIMATE-2026-01",
-                "title": "Sample Climate Grant Window for Cooperatives",
-                "agencyName": "Test Federal Agency",
-                "agencyCode": "TEST",
-                "oppStatus": "posted",
-                "openDate": "01012026",
-                "closeDate": "12312026",
-                "cfdaList": "10.001",
-            }
-        ],
+        "msg": "Webservice Succeeds",
+        "data": {
+            "hitCount": 1,
+            "oppHits": [
+                {
+                    "id": "999001",
+                    "number": "TEST-CLIMATE-2026-01",
+                    "title": "Sample Climate Grant Window for Cooperatives",
+                    "agencyName": "Test Federal Agency",
+                    "agencyCode": "TEST",
+                    "oppStatus": "posted",
+                    "openDate": "01/01/2026",
+                    "closeDate": "12/31/2026",
+                    "alnist": ["10.001"],
+                }
+            ],
+        },
     }
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        # Accept POST to api.grants.gov and GET fallbacks
         if "api.grants.gov" in str(request.url):
             return httpx.Response(
                 200,
                 json=payload,
                 headers={"content-type": "application/json"},
             )
-        html = """
-        <html><h1>Sample Climate Grant Window</h1>
-        <a href="/funding/call-1">Open funding call for green energy</a>
-        </html>
-        """
-        return httpx.Response(200, text=html, headers={"content-type": "text/html"})
+        return httpx.Response(200, text="<html></html>", headers={"content-type": "text/html"})
 
     transport = httpx.MockTransport(handler)
-
     from app.discovery import http_fetch as hf
 
     async def mock_fetch(url, **kwargs):
         kwargs = dict(kwargs)
         kwargs.pop("client", None)
-        # Skip DNS in unit test; still enforce allowlist
         kwargs["skip_dns_check"] = True
         async with httpx.AsyncClient(transport=transport) as client:
             return await hf.fetch_allowlisted_url(url, client=client, **kwargs)
@@ -108,7 +101,6 @@ async def test_live_hunter_with_mock_transport(monkeypatch):
             triggered_by="test",
         )
 
-        # Diagnostic on failure
         detail = result.get("detail") or []
         diag = {
             "status": result.get("status"),
@@ -126,7 +118,6 @@ async def test_live_hunter_with_mock_transport(monkeypatch):
         rows = (await db.execute(select(FundingOpportunity))).scalars().all()
         assert len(rows) >= 1, diag
         assert all(r.verification_status in ("unverified", "sample") for r in rows)
-        # At least one open_call from Grants.gov mock
         assert any(getattr(r, "record_type", None) == "open_call" for r in rows), [
             (r.title, getattr(r, "record_type", None)) for r in rows
         ]
@@ -137,7 +128,11 @@ async def test_disabled_source_not_scanned(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_DISCOVERY_LIVE", "true")
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"oppHits": []}, headers={"content-type": "application/json"})
+        return httpx.Response(
+            200,
+            json={"errorcode": 0, "data": {"oppHits": []}},
+            headers={"content-type": "application/json"},
+        )
 
     transport = httpx.MockTransport(handler)
     from app.discovery import http_fetch as hf
@@ -152,7 +147,6 @@ async def test_disabled_source_not_scanned(monkeypatch):
     monkeypatch.setattr("app.discovery.adapters.network.fetch_allowlisted_url", mock_fetch)
 
     async with SessionLocal() as db:
-        # Seed then disable grants-gov-api
         from app.discovery.registry import ensure_seed_sources, sync_network_sources
 
         await ensure_seed_sources(db)
