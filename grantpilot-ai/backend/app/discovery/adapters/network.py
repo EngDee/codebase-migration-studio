@@ -4,13 +4,14 @@ from __future__ import annotations
 from app.discovery.adapters.base import AdapterSource, ScanOutcome
 from app.discovery.adapters.portals import parse_by_host
 from app.discovery.http_fetch import fetch_allowlisted_url
-from app.discovery.allowlist import load_allowlist
+from app.discovery.allowlist import load_allowlist, sources_from_funding_rows
 
 REGIONAL_SOURCES: list[AdapterSource] = [
     AdapterSource(
         slug="afdb-en",
         name="African Development Bank",
-        official_url="https://www.afdb.org/en",
+        # Projects & Operations listing — not the corporate homepage alone
+        official_url="https://www.afdb.org/en/projects-and-operations",
         host="www.afdb.org",
         path_prefix="/",
         region="africa",
@@ -130,7 +131,12 @@ def sources_for_region(region: str | None = None) -> list[AdapterSource]:
     return [s for s in REGIONAL_SOURCES if s.region == region]
 
 
-async def scan_adapter_source(source: AdapterSource, *, live: bool = True) -> ScanOutcome:
+async def scan_adapter_source(
+    source: AdapterSource,
+    *,
+    live: bool = True,
+    allowlist: list[dict] | None = None,
+) -> ScanOutcome:
     if not live:
         return ScanOutcome(
             source_slug=source.slug,
@@ -139,8 +145,8 @@ async def scan_adapter_source(source: AdapterSource, *, live: bool = True) -> Sc
             error="live_disabled",
         )
 
-    allowlist = load_allowlist()
-    fetched = await fetch_allowlisted_url(source.official_url, allowlist=allowlist)
+    sources = allowlist if allowlist is not None else load_allowlist()
+    fetched = await fetch_allowlisted_url(source.official_url, allowlist=sources)
     if not fetched.ok:
         return ScanOutcome(
             source_slug=source.slug,
@@ -152,11 +158,23 @@ async def scan_adapter_source(source: AdapterSource, *, live: bool = True) -> Sc
 
     items = parse_by_host(fetched.body, fetched.url or source.official_url)
     usable = [i for i in items if not i.insufficient_source]
+    # Homepage-only success without extractable opportunities is a soft failure for health
+    if not usable:
+        return ScanOutcome(
+            source_slug=source.slug,
+            url=fetched.url,
+            success=False,
+            error="no_structured_opportunities_extracted",
+            http_status=fetched.status_code,
+            bytes_fetched=len(fetched.body.encode("utf-8", errors="ignore")),
+            opportunities=items,
+        )
+
     return ScanOutcome(
         source_slug=source.slug,
         url=fetched.url,
         success=True,
-        opportunities=usable if usable else items,
+        opportunities=usable,
         http_status=fetched.status_code,
         bytes_fetched=len(fetched.body.encode("utf-8", errors="ignore")),
     )
