@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, Bell, Bookmark, BriefcaseBusiness, CircleHelp,
-  Compass, FileText, Globe2, LayoutDashboard, LogOut, Menu, Plus, Search,
+  Compass, FileText, Globe2, LayoutDashboard, LogOut, Menu, Search,
   Settings2, ShieldCheck, Sparkles, Target, UploadCloud, X, ChevronDown,
 } from "lucide-react";
 import {
@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { AdminPanel } from "./AdminPanel";
 import { MatchesPanel } from "./MatchesPanel";
+import { ApplicationPipeline } from "./ApplicationPipeline";
 
 type Tab = "Overview" | "Discover funding" | "Matches" | "My startup" | "Applications" | "Admin";
 
@@ -265,10 +266,7 @@ function App() {
           )}
 
           {tab === "Matches" && (
-            <MatchesPanel
-              onNotice={setNotice}
-              onSave={(id) => void toggleSaved(id)}
-            />
+            <MatchesPanel onNotice={setNotice} onSave={(id) => void toggleSaved(id)} />
           )}
 
           {tab === "My startup" && (
@@ -316,27 +314,30 @@ function App() {
           )}
 
           {tab === "Applications" && (
-            <section>
-              <div className="page-heading">
-                <div>
-                  <div className="eyebrow">PIPELINE</div>
-                  <h1>Saved opportunities</h1>
-                </div>
-                <button className="primary-button" onClick={() => setTab("Discover funding")}><Plus size={17} /> Discover</button>
-              </div>
-              <div className="opportunity-list">
-                {saved.map((row) => (
-                  <article className="opportunity-card" key={row.id}>
-                    <div className="opp-top">
-                      <div className="opp-icon"><Bookmark size={18} /></div>
-                      <div className="opp-title"><h3>{row.opportunity?.title || row.opportunity_id}</h3><p>{row.status}</p></div>
-                      <button className="secondary-button" onClick={() => void toggleSaved(row.opportunity_id)}>Remove</button>
-                    </div>
-                  </article>
-                ))}
-                {saved.length === 0 && <div className="empty-state"><b>No saved opportunities</b></div>}
-              </div>
-            </section>
+            <>
+              <ApplicationPipeline onNotice={setNotice} />
+              {saved.length > 0 && (
+                <section style={{ marginTop: 24 }}>
+                  <h2 style={{ fontSize: 16, marginBottom: 12 }}>Saved bookmarks</h2>
+                  <div className="opportunity-list">
+                    {saved.map((row) => (
+                      <article className="opportunity-card" key={row.id}>
+                        <div className="opp-top">
+                          <div className="opp-icon"><Bookmark size={18} /></div>
+                          <div className="opp-title">
+                            <h3>{row.opportunity?.title || row.opportunity_id}</h3>
+                            <p>{row.status}</p>
+                          </div>
+                          <button className="secondary-button" type="button" onClick={() => void toggleSaved(row.opportunity_id)}>
+                            Remove
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
           )}
 
           {tab === "Admin" && <AdminPanel onNotice={setNotice} />}
@@ -448,14 +449,14 @@ function Overview({
         <div className="stat-card"><div className="stat-icon violet"><Bookmark size={18} /></div><small>SAVED</small><strong>{savedCount}</strong></div>
       </div>
       <div className="action-row" style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 16 }}>
-        <button className="primary-button" type="button" onClick={() => setTab("Matches")}>
+        <button className="primary-button" type="button" onClick={() => setTab("Applications")}>
+          <FileText size={16} /> Application pipeline
+        </button>
+        <button className="secondary-button" type="button" onClick={() => setTab("Matches")}>
           <Target size={16} /> View matches
         </button>
         <button className="secondary-button" type="button" onClick={() => setTab("Discover funding")}>
           <Compass size={16} /> Discover funding
-        </button>
-        <button className="secondary-button" type="button" onClick={() => setTab("My startup")}>
-          Complete profile
         </button>
       </div>
     </section>
