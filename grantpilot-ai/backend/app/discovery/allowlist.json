@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "description": "Only these hosts/path prefixes may be fetched for live discovery. Opportunities remain unverified until human review.",
   "sources": [
     {
@@ -17,6 +17,14 @@
       "path_prefix": "/",
       "enabled": true,
       "region": "test"
+    },
+    {
+      "id": "grants-gov-api",
+      "name": "Grants.gov Search2 API",
+      "host": "api.grants.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
     },
     {
       "id": "grants-gov",
@@ -39,14 +47,6 @@
       "name": "European Commission",
       "host": "ec.europa.eu",
       "path_prefix": "/",
-      "enabled": true,
-      "region": "europe"
-    },
-    {
-      "id": "funding-tenders-eu",
-      "name": "EU Funding & Tenders Portal",
-      "host": "ec.europa.eu",
-      "path_prefix": "/info/funding-tenders",
       "enabled": true,
       "region": "europe"
     },
@@ -81,54 +81,6 @@
       "path_prefix": "/",
       "enabled": true,
       "region": "americas"
-    },
-    {
-      "id": "gov-uk",
-      "name": "GOV.UK",
-      "host": "www.gov.uk",
-      "path_prefix": "/",
-      "enabled": true,
-      "region": "europe"
-    },
-    {
-      "id": "innovation-canada",
-      "name": "Innovation Canada",
-      "host": "innovation.ised-isde.canada.ca",
-      "path_prefix": "/",
-      "enabled": true,
-      "region": "americas"
-    },
-    {
-      "id": "unido",
-      "name": "UNIDO",
-      "host": "www.unido.org",
-      "path_prefix": "/",
-      "enabled": true,
-      "region": "global"
-    },
-    {
-      "id": "ifc",
-      "name": "IFC",
-      "host": "www.ifc.org",
-      "path_prefix": "/",
-      "enabled": true,
-      "region": "global"
-    },
-    {
-      "id": "adb",
-      "name": "Asian Development Bank",
-      "host": "www.adb.org",
-      "path_prefix": "/",
-      "enabled": true,
-      "region": "asia"
-    },
-    {
-      "id": "giz",
-      "name": "GIZ",
-      "host": "www.giz.de",
-      "path_prefix": "/",
-      "enabled": true,
-      "region": "europe"
     }
   ]
 }

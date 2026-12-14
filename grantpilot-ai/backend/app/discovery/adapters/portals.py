@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from html import unescape
 from urllib.parse import urljoin, urlparse
 
@@ -29,6 +30,97 @@ SKIP_JSON_LD_TYPES = {
     "person",
     "website",
 }
+
+
+def _parse_grants_date(value: str | None) -> datetime | None:
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    for fmt in ("%m%d%Y", "%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            dt = datetime.strptime(raw.replace("Z", "+0000"), fmt.replace("%z", "%z") if "%z" in fmt else fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except ValueError:
+            continue
+    # Grants.gov often uses MMDDYYYY
+    if re.fullmatch(r"\d{8}", raw):
+        try:
+            return datetime.strptime(raw, "%m%d%Y").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
+    """Parse official Grants.gov Search2 JSON into open_call records."""
+    out: list[ExtractedOpportunity] = []
+    hits = payload.get("oppHits") or payload.get("data") or []
+    if isinstance(payload.get("errorcode"), str) and payload.get("errorcode") not in ("", "0"):
+        return out
+    if not isinstance(hits, list):
+        return out
+
+    for hit in hits[:25]:
+        if not isinstance(hit, dict):
+            continue
+        title = (hit.get("title") or hit.get("opportunityTitle") or "").strip()
+        if len(title) < 5:
+            continue
+        number = hit.get("number") or hit.get("opportunityNumber") or hit.get("id")
+        opp_id = hit.get("id") or number
+        # Official detail URL pattern used by Grants.gov
+        if number:
+            source_url = f"https://www.grants.gov/search-results-detail/{opp_id}"
+            application_url = source_url
+        else:
+            source_url = f"https://www.grants.gov/search-results-detail/{opp_id}"
+            application_url = source_url
+
+        agency = hit.get("agencyName") or hit.get("agencyCode") or hit.get("agency")
+        status = (hit.get("oppStatus") or hit.get("status") or "").lower()
+        # Only treat posted/forecasted as open_call candidates
+        record_type = "open_call" if status in ("posted", "forecasted", "open", "") else "other"
+
+        close_raw = hit.get("closeDate") or hit.get("closingDate") or hit.get("closeDateStr")
+        open_raw = hit.get("openDate") or hit.get("openingDate") or hit.get("openDateStr")
+        deadline = _parse_grants_date(str(close_raw) if close_raw is not None else None)
+        published = _parse_grants_date(str(open_raw) if open_raw is not None else None)
+
+        cfda = hit.get("cfdaList") or hit.get("cfda")
+        elig = hit.get("eligibilities") or hit.get("applicantTypes")
+        summary_bits = []
+        if number:
+            summary_bits.append(f"Opportunity number: {number}.")
+        if status:
+            summary_bits.append(f"Status: {status}.")
+        if cfda:
+            summary_bits.append(f"CFDA: {cfda}.")
+
+        evidence = [title[:300]]
+        if number:
+            evidence.append(str(number)[:100])
+        if agency:
+            evidence.append(str(agency)[:100])
+
+        out.append(
+            ExtractedOpportunity(
+                title=title[:500],
+                funder=str(agency)[:255] if agency else "U.S. Government (Grants.gov)",
+                source_url=source_url[:1000],
+                application_url=application_url[:1000],
+                opportunity_type="grant",
+                record_type=record_type,  # type: ignore[arg-type]
+                deadline=deadline,
+                published_at=published,
+                countries="US",
+                summary=" ".join(summary_bits)[:2000] or None,
+                eligibility_text=str(elig)[:2000] if elig else None,
+                evidence_quotes=evidence,
+            )
+        )
+    return out
 
 
 def _meta_map(html: str) -> dict[str, str]:
@@ -73,6 +165,7 @@ def _from_json_ld(html: str, page_url: str) -> list[ExtractedOpportunity]:
                     funder=str(node.get("funder") or node.get("author") or "")[:255] or None,
                     source_url=str(url)[:1000],
                     opportunity_type="grant",
+                    record_type="other",
                     summary=str(desc)[:2000] if desc else None,
                     evidence_quotes=[str(name)[:300]],
                 )
@@ -98,12 +191,14 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
                 funder="U.S. Government (Grants.gov)",
                 source_url=urljoin(page_url, f"/search-results-detail/{opp_no}")[:1000],
                 opportunity_type="grant",
+                record_type="open_call",
                 evidence_quotes=[f"opp={opp_no}", title[:300]],
             )
         )
     for item in _from_json_ld(html, page_url):
         if not item.funder:
             item.funder = "U.S. Government (Grants.gov)"
+        item.record_type = "open_call"
         out.append(item)
     if not out and meta.get("og:title"):
         title = meta["og:title"]
@@ -114,6 +209,7 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
                     funder="U.S. Government (Grants.gov)",
                     source_url=page_url,
                     opportunity_type="grant",
+                    record_type="open_call",
                     summary=meta.get("og:description"),
                     evidence_quotes=[title[:300]],
                 )
@@ -124,11 +220,10 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
 
 
 def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
-    """AfDB portfolio tables + article links. Amounts/deadlines left null unless explicit."""
+    """AfDB portfolio tables — classified as project_portfolio, not open_call."""
     out: list[ExtractedOpportunity] = []
     seen: set[str] = set()
 
-    # Table rows: project id link + project name link
     for m in re.finditer(
         r'<tr[^>]*>\s*<td[^>]*>\s*<a[^>]+href=["\']([^"\']+)["\'][^>]*>(P-[A-Z0-9-]+)</a>'
         r'.*?href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
@@ -144,14 +239,14 @@ def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
         if key in seen:
             continue
         seen.add(key)
-        # Geography / sector may appear in adjacent cells — capture row text lightly
         row_snippet = clean_text(m.group(0))[:400]
         out.append(
             ExtractedOpportunity(
                 title=title[:500],
                 funder="African Development Bank",
                 source_url=url[:1000],
-                opportunity_type="other",  # portfolio mixes loans/grants/equity — not assumed grant
+                opportunity_type="other",
+                record_type="project_portfolio",
                 summary=f"AfDB project {project_id}. {row_snippet[:240]}"[:2000],
                 evidence_quotes=[project_id, title[:300], row_snippet[:200]],
             )
@@ -162,42 +257,25 @@ def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
     for item in _from_json_ld(html, page_url):
         if not item.funder:
             item.funder = "African Development Bank"
+        item.record_type = "project_portfolio"
+        item.opportunity_type = "other"
         if item.source_url.lower() not in seen:
             seen.add(item.source_url.lower())
             out.append(item)
 
-    for m in re.finditer(
-        r'<article[^>]*>.*?<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-        html,
-        re.I | re.S,
-    ):
-        href, inner = m.group(1), m.group(2)
-        title = clean_text(inner)
-        if len(title) < 12:
-            continue
-        if not re.search(r"grant|fund|financ|project|tender|opportunity", title, re.I):
-            continue
-        url = urljoin(page_url, href)
-        if url.lower() in seen:
-            continue
-        seen.add(url.lower())
-        out.append(
-            ExtractedOpportunity(
-                title=title[:500],
-                funder="African Development Bank",
-                source_url=url[:1000],
-                opportunity_type="other",
-                evidence_quotes=[title[:300]],
-            )
-        )
-        if len(out) >= 25:
-            break
-
     if not out:
-        return extract_candidates_from_html(html, page_url)
+        fallback = extract_candidates_from_html(html, page_url)
+        for item in fallback:
+            item.record_type = "project_portfolio"
+            item.opportunity_type = "other"
+            if not item.funder:
+                item.funder = "African Development Bank"
+        return fallback[:25]
+
     for item in out:
         if not item.funder:
             item.funder = "African Development Bank"
+        item.record_type = "project_portfolio"
     return out[:25]
 
 
@@ -206,6 +284,7 @@ def parse_world_bank(html: str, page_url: str) -> list[ExtractedOpportunity]:
     for item in out:
         if not item.funder:
             item.funder = "World Bank"
+        item.record_type = "other"
     if not out:
         return extract_candidates_from_html(html, page_url)
     return out[:25]
@@ -216,6 +295,7 @@ def parse_ec_europa(html: str, page_url: str) -> list[ExtractedOpportunity]:
     for item in out:
         if not item.funder:
             item.funder = "European Commission"
+        item.record_type = "funding_programme"
     for m in re.finditer(
         r'<a[^>]+href=["\']([^"\']*funding-tenders[^"\']*)["\'][^>]*>(.*?)</a>',
         html,
@@ -231,6 +311,7 @@ def parse_ec_europa(html: str, page_url: str) -> list[ExtractedOpportunity]:
                 funder="European Commission",
                 source_url=urljoin(page_url, href)[:1000],
                 opportunity_type="grant",
+                record_type="funding_programme",
                 evidence_quotes=[title[:300]],
             )
         )
