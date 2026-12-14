@@ -7,12 +7,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.agents.eligibility import assess_eligibility
+from app.agents.eligibility import assess_eligibility_from_models
 from app.agents.proposal import draft_proposal
 from app.agents.quality import review_draft
 from app.agents.schemas import DocumentSnapshot, OpportunitySnapshot, ProfileSnapshot
 from app.deps import CurrentContext, DbSession, write_audit
-from app.models import Application, ApprovalToken, Document, FundingOpportunity, StartupProfile
+from app.models import Application, Document, FundingOpportunity, StartupProfile
 from app.workflow import (
     advance_application,
     consume_approval_for_external_action,
@@ -52,7 +52,6 @@ class ApprovalDecideIn(BaseModel):
 
 
 class ExternalSubmitIn(BaseModel):
-    # Optional note only — actual portal submit is human-led in v1
     note: str | None = None
 
 
@@ -99,24 +98,7 @@ async def run_eligibility_step(application_id: str, ctx: CurrentContext, db: DbS
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity missing")
 
-    result = assess_eligibility(
-        ProfileSnapshot(
-            company_name=prof.company_name,
-            country=prof.country,
-            sector=prof.sector,
-            stage=prof.stage,
-            summary=prof.summary,
-        ),
-        OpportunitySnapshot(
-            id=opp.id,
-            title=opp.title,
-            funder=opp.funder,
-            opportunity_type=opp.opportunity_type,
-            summary=opp.summary,
-            source_url=opp.source_url,
-            verification_status=opp.verification_status,
-        ),
-    )
+    result = assess_eligibility_from_models(prof, opp)
     app.eligibility_json = result.model_dump_json()
     if app.status == "discovered":
         await advance_application(db, app, "eligibility")
@@ -157,15 +139,17 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
             summary=opp.summary,
             source_url=opp.source_url,
             verification_status=opp.verification_status,
+            countries=opp.countries,
+            sectors=opp.sectors,
+            eligibility_text=opp.eligibility_text,
         ),
         doc_snaps,
     )
     quality = review_draft(draft)
     app.draft_json = draft.model_dump_json()
     app.quality_json = quality.model_dump_json()
-    if app.status in ("discovered", "eligibility"):
-        if app.status == "discovered":
-            await advance_application(db, app, "eligibility")
+    if app.status == "discovered":
+        await advance_application(db, app, "eligibility")
         await advance_application(db, app, "draft")
     elif app.status == "eligibility":
         await advance_application(db, app, "draft")
