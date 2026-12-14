@@ -17,11 +17,18 @@ META_RE = re.compile(
     r'<meta[^>]+(?:property|name)=["\']([^"\']+)["\'][^>]+content=["\']([^"\']*)["\']',
     re.I,
 )
-# alternate attribute order
 META_RE_2 = re.compile(
     r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+(?:property|name)=["\']([^"\']+)["\']',
     re.I,
 )
+
+SKIP_JSON_LD_TYPES = {
+    "organization",
+    "governmentorganization",
+    "corporation",
+    "person",
+    "website",
+}
 
 
 def _meta_map(html: str) -> dict[str, str]:
@@ -46,11 +53,16 @@ def _from_json_ld(html: str, page_url: str) -> list[ExtractedOpportunity]:
             if not isinstance(node, dict):
                 continue
             typ = str(node.get("@type") or "").lower()
-            if typ and typ not in ("article", "webpage", "organization", "governmentorganization", "fundingopportunity", "grant"):
-                # Still allow generic nodes with name + url
-                pass
+            if typ in SKIP_JSON_LD_TYPES:
+                continue
             name = node.get("name") or node.get("headline")
             if not name:
+                continue
+            # Require funding-ish signal in name/description for generic WebPage nodes
+            blob = f"{name} {node.get('description') or ''}"
+            if typ in ("", "webpage") and not re.search(
+                r"grant|funding|fund|opportunity|tender|call for", blob, re.I
+            ):
                 continue
             url = node.get("url") or page_url
             if isinstance(url, dict):
@@ -73,7 +85,6 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
     """Grants.gov — prefer opportunity titles in listing markup / meta."""
     out: list[ExtractedOpportunity] = []
     meta = _meta_map(html)
-    # Search result cards often use data attributes or opp numbers
     for m in re.finditer(
         r'data-opp-number=["\']([^"\']+)["\'][^>]*>.*?<(?:h[23]|a)[^>]*>(.*?)</(?:h[23]|a)>',
         html,
@@ -92,7 +103,10 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
                 evidence_quotes=[f"opp={opp_no}", title[:300]],
             )
         )
-    out.extend(_from_json_ld(html, page_url))
+    for item in _from_json_ld(html, page_url):
+        if not item.funder:
+            item.funder = "U.S. Government (Grants.gov)"
+        out.append(item)
     if not out and meta.get("og:title"):
         title = meta["og:title"]
         if re.search(r"grant|funding|opportunity", title, re.I):
@@ -113,8 +127,10 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
 
 def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
     out: list[ExtractedOpportunity] = []
-    out.extend(_from_json_ld(html, page_url))
-    # AfDB news/project cards
+    for item in _from_json_ld(html, page_url):
+        if not item.funder:
+            item.funder = "African Development Bank"
+        out.append(item)
     for m in re.finditer(
         r'<article[^>]*>.*?<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
         html,
@@ -137,8 +153,35 @@ def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
         )
         if len(out) >= 25:
             break
+    # Funding-related same-host links outside articles
+    if len(out) < 3:
+        for m in re.finditer(
+            r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+            html,
+            re.I | re.S,
+        ):
+            href, inner = m.group(1), m.group(2)
+            title = clean_text(inner)
+            if len(title) < 12:
+                continue
+            if not re.search(r"grant|fund|financ|tender|opportunity", title, re.I):
+                continue
+            out.append(
+                ExtractedOpportunity(
+                    title=title[:500],
+                    funder="African Development Bank",
+                    source_url=urljoin(page_url, href)[:1000],
+                    opportunity_type="grant",
+                    evidence_quotes=[title[:300]],
+                )
+            )
+            if len(out) >= 25:
+                break
     if not out:
         return extract_candidates_from_html(html, page_url)
+    for item in out:
+        if not item.funder:
+            item.funder = "African Development Bank"
     return out[:25]
 
 
@@ -154,6 +197,9 @@ def parse_world_bank(html: str, page_url: str) -> list[ExtractedOpportunity]:
 
 def parse_ec_europa(html: str, page_url: str) -> list[ExtractedOpportunity]:
     out = _from_json_ld(html, page_url)
+    for item in out:
+        if not item.funder:
+            item.funder = "European Commission"
     for m in re.finditer(
         r'<a[^>]+href=["\']([^"\']*funding-tenders[^"\']*)["\'][^>]*>(.*?)</a>',
         html,
