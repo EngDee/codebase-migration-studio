@@ -2,10 +2,17 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field
 
 
 InstrumentType = Literal["grant", "loan", "equity", "prize", "other"]
+RecordType = Literal[
+    "open_call",
+    "project_portfolio",
+    "procurement_notice",
+    "funding_programme",
+    "other",
+]
 
 
 class ExtractedOpportunity(BaseModel):
@@ -15,7 +22,16 @@ class ExtractedOpportunity(BaseModel):
     funder: str | None = None
     source_url: str
     opportunity_type: InstrumentType = "grant"
+    record_type: RecordType = "other"
     deadline: datetime | None = None
+    published_at: datetime | None = None
+    application_url: str | None = None
+    countries: str | None = None
+    sectors: str | None = None
+    currency: str | None = None
+    amount_min: int | None = None
+    amount_max: int | None = None
+    eligibility_text: str | None = None
     summary: str | None = Field(
         default=None,
         description="Short paraphrase only of stated facts; never invent amounts or eligibility.",

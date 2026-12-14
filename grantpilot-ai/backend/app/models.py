@@ -99,6 +99,8 @@ class FundingOpportunity(Base):
     funder: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     opportunity_type: Mapped[str] = mapped_column(String(64), default="grant")
+    # open_call | project_portfolio | procurement_notice | funding_programme | other
+    record_type: Mapped[str] = mapped_column(String(64), default="other", server_default="other")
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     verification_status: Mapped[str] = mapped_column(String(32), default="unverified")
@@ -124,7 +126,7 @@ class ScanRun(Base):
     __tablename__ = "scan_runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    mode: Mapped[str] = mapped_column(String(32), nullable=False)  # fixtures | live
+    mode: Mapped[str] = mapped_column(String(32), nullable=False)
     region: Mapped[str | None] = mapped_column(String(64), nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -199,6 +201,8 @@ class ApprovalToken(Base):
     requested_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     decided_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     content_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Optional preview payload shown to founder at request time (JSON)
+    message_preview_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
