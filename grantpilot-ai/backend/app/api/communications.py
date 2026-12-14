@@ -24,7 +24,6 @@ class FollowUpEmailIn(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=10, max_length=20000)
     reply_to: EmailStr | None = None
-    # When true and Redis/Celery available, enqueue after token consume
     use_queue: bool = False
 
 
@@ -41,6 +40,11 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
     if "submitted on your behalf" in subject.lower():
         raise HTTPException(status_code=400, detail="Subject must not claim automated submission")
 
+    user_body = body.body.strip()
+    to_addresses = [str(body.to_email)]
+    # Digest covers founder-approved user content (not system footer)
+    content_digest = communication_content_digest(to_addresses, subject, user_body)
+
     footer = (
         "\n\n---\nSent via GrantPilot with explicit founder approval. "
         "This message does not bypass funder portal requirements."
@@ -48,12 +52,9 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
     if opp:
         footer += f"\nOpportunity reference: {opp.title}"
 
-    body_text = body.body.strip() + footer
+    body_text = user_body + footer
     reply_to = str(body.reply_to) if body.reply_to else None
-    to_addresses = [str(body.to_email)]
-    content_digest = communication_content_digest(to_addresses, subject, body_text)
 
-    # Atomic consume bound to exact recipient/subject/body digest
     token = await consume_approval_for_external_action(
         db,
         application_id=app.id,

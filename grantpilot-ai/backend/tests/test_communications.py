@@ -14,7 +14,6 @@ from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
 
 
 def _messages_to(recipient: str):
-    """Dry-run messages addressed to a specific recipient (case-insensitive)."""
     target = recipient.lower()
     return [
         m
@@ -34,6 +33,7 @@ async def prepare_db():
                 title="[SAMPLE] Mail Test Grant",
                 funder="Fixture Fund",
                 opportunity_type="grant",
+                record_type="open_call",
                 summary=(
                     "Climate adaptation support in Kenya for early stage organisations. "
                     "Enough summary text for eligibility depth checks during setup."
@@ -48,7 +48,15 @@ async def prepare_db():
     clear_dry_run_outbox()
 
 
-async def _setup_approved_app(client: AsyncClient, token: str, action: str) -> str:
+async def _setup_approved_app(
+    client: AsyncClient,
+    token: str,
+    action: str,
+    *,
+    to_email: str | None = None,
+    subject: str | None = None,
+    body: str | None = None,
+) -> str:
     headers = {"Authorization": f"Bearer {token}"}
     await client.put(
         "/api/v1/profile",
@@ -69,10 +77,20 @@ async def _setup_approved_app(client: AsyncClient, token: str, action: str) -> s
     app_id = created.json()["id"]
     await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
     await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+    payload: dict = {"action": action}
+    if action == "send_funder_email":
+        payload.update(
+            {
+                "to_email": to_email or "funder@example.org",
+                "subject": subject or "Question about application process",
+                "body": body
+                or "Hello, we are preparing materials and would like to confirm eligibility documentation.",
+            }
+        )
     req = await client.post(
         f"/api/v1/applications/{app_id}/request-approval",
         headers=headers,
-        json={"action": action},
+        json=payload,
     )
     assert req.status_code == 200, req.text
     approval = req.json()["token"]
@@ -98,10 +116,8 @@ async def test_follow_up_blocked_without_email_approval():
             },
         )
         token = reg.json()["access_token"]
-        # Approve external_submit only — not send_funder_email
         app_id = await _setup_approved_app(client, token, "external_submit")
 
-        # Founder notifications from request/decide are expected; funder mail is not.
         assert len(_messages_to("mail1@example.com")) >= 1
 
         blocked = await client.post(
@@ -115,7 +131,6 @@ async def test_follow_up_blocked_without_email_approval():
             },
         )
         assert blocked.status_code == 403
-        # Critical: zero messages to the funder
         assert _messages_to("funder@example.org") == []
 
 
@@ -132,10 +147,14 @@ async def test_follow_up_sends_after_email_approval():
             },
         )
         token = reg.json()["access_token"]
-        app_id = await _setup_approved_app(client, token, "send_funder_email")
+        subject = "Question about application process"
+        body = "Hello, we are preparing materials and would like to confirm eligibility documentation."
+        app_id = await _setup_approved_app(
+            client, token, "send_funder_email", subject=subject, body=body
+        )
 
         founder_before = len(_messages_to("mail2@example.com"))
-        assert founder_before >= 1  # approval-request and/or approval-decision
+        assert founder_before >= 1
 
         sent = await client.post(
             "/api/v1/communications/follow-up",
@@ -143,8 +162,8 @@ async def test_follow_up_sends_after_email_approval():
             json={
                 "application_id": app_id,
                 "to_email": "funder@example.org",
-                "subject": "Question about application process",
-                "body": "Hello, we are preparing materials and would like to confirm eligibility documentation.",
+                "subject": subject,
+                "body": body,
             },
         )
         assert sent.status_code == 200, sent.text
@@ -156,10 +175,8 @@ async def test_follow_up_sends_after_email_approval():
         assert funder_msgs[0].to_addresses == ["funder@example.org"]
         assert "application process" in funder_msgs[0].subject.lower()
 
-        # Founder notification channel remains intact (not wiped / not reclassified as funder mail)
         assert len(_messages_to("mail2@example.com")) == founder_before
 
-        # Token consumed — second funder send blocked
         again = await client.post(
             "/api/v1/communications/follow-up",
             headers={"Authorization": f"Bearer {token}"},
