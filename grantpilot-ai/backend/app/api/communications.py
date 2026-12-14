@@ -11,7 +11,6 @@ from app.deps import CurrentContext, DbSession, write_audit
 from app.models import FundingOpportunity
 from app.services.email import send_email
 from app.services.notifications import build_follow_up_payload
-from app.services.safety import assert_not_automated_portal_action
 from app.workflow import consume_approval_for_external_action, get_org_application
 
 router = APIRouter(prefix="/api/v1/communications", tags=["communications"])
@@ -32,8 +31,6 @@ class FollowUpEmailIn(BaseModel):
 @router.post("/follow-up")
 async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSession):
     """Send follow-up only after founder-approved token for send_funder_email."""
-    assert_not_automated_portal_action("portal_submit")
-
     if not _EMAIL_RE.match(str(body.to_email)):
         raise HTTPException(status_code=400, detail="Invalid recipient email")
 
@@ -82,7 +79,6 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
             message_id = None
             dry_run = None
         except Exception:
-            # Fall back to inline send if broker unavailable
             queued = False
 
     if not queued:
