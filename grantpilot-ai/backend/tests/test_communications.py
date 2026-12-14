@@ -1,4 +1,8 @@
-"""Follow-up email requires approved send_funder_email token."""
+"""Follow-up email requires approved send_funder_email token.
+
+Founder notification emails (approval request / decision) are intentional and
+must not be confused with funder communications in outbox assertions.
+"""
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -7,6 +11,16 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
+
+
+def _messages_to(recipient: str):
+    """Dry-run messages addressed to a specific recipient (case-insensitive)."""
+    target = recipient.lower()
+    return [
+        m
+        for m in get_dry_run_outbox()
+        if any(a.lower() == target for a in (m.to_addresses or []))
+    ]
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -86,6 +100,10 @@ async def test_follow_up_blocked_without_email_approval():
         token = reg.json()["access_token"]
         # Approve external_submit only — not send_funder_email
         app_id = await _setup_approved_app(client, token, "external_submit")
+
+        # Founder notifications from request/decide are expected; funder mail is not.
+        assert len(_messages_to("mail1@example.com")) >= 1
+
         blocked = await client.post(
             "/api/v1/communications/follow-up",
             headers={"Authorization": f"Bearer {token}"},
@@ -97,7 +115,8 @@ async def test_follow_up_blocked_without_email_approval():
             },
         )
         assert blocked.status_code == 403
-        assert get_dry_run_outbox() == []
+        # Critical: zero messages to the funder
+        assert _messages_to("funder@example.org") == []
 
 
 @pytest.mark.asyncio
@@ -114,6 +133,10 @@ async def test_follow_up_sends_after_email_approval():
         )
         token = reg.json()["access_token"]
         app_id = await _setup_approved_app(client, token, "send_funder_email")
+
+        founder_before = len(_messages_to("mail2@example.com"))
+        assert founder_before >= 1  # approval-request and/or approval-decision
+
         sent = await client.post(
             "/api/v1/communications/follow-up",
             headers={"Authorization": f"Bearer {token}"},
@@ -127,11 +150,16 @@ async def test_follow_up_sends_after_email_approval():
         assert sent.status_code == 200, sent.text
         assert sent.json()["status"] == "dry_run"
         assert sent.json()["message_id"]
-        outbox = get_dry_run_outbox()
-        assert len(outbox) == 1
-        assert outbox[0].to_addresses == ["funder@example.org"]
 
-        # Token consumed
+        funder_msgs = _messages_to("funder@example.org")
+        assert len(funder_msgs) == 1
+        assert funder_msgs[0].to_addresses == ["funder@example.org"]
+        assert "application process" in funder_msgs[0].subject.lower()
+
+        # Founder notification channel remains intact (not wiped / not reclassified as funder mail)
+        assert len(_messages_to("mail2@example.com")) == founder_before
+
+        # Token consumed — second funder send blocked
         again = await client.post(
             "/api/v1/communications/follow-up",
             headers={"Authorization": f"Bearer {token}"},
@@ -143,3 +171,4 @@ async def test_follow_up_sends_after_email_approval():
             },
         )
         assert again.status_code == 403
+        assert len(_messages_to("funder@example.org")) == 1
