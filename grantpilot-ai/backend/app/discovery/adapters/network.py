@@ -4,14 +4,14 @@ from __future__ import annotations
 from app.discovery.adapters.base import AdapterSource, ScanOutcome
 from app.discovery.adapters.portals import parse_by_host
 from app.discovery.http_fetch import fetch_allowlisted_url
-from app.discovery.allowlist import load_allowlist, sources_from_funding_rows
+from app.discovery.allowlist import load_allowlist
 
 REGIONAL_SOURCES: list[AdapterSource] = [
     AdapterSource(
         slug="afdb-en",
         name="African Development Bank",
-        # Projects & Operations listing — not the corporate homepage alone
-        official_url="https://www.afdb.org/en/projects-and-operations",
+        # Structured project portfolio (not homepage-only)
+        official_url="https://www.afdb.org/en/projects-and-operations/project-portfolio/33",
         host="www.afdb.org",
         path_prefix="/",
         region="africa",
@@ -158,7 +158,6 @@ async def scan_adapter_source(
 
     items = parse_by_host(fetched.body, fetched.url or source.official_url)
     usable = [i for i in items if not i.insufficient_source]
-    # Homepage-only success without extractable opportunities is a soft failure for health
     if not usable:
         return ScanOutcome(
             source_slug=source.slug,

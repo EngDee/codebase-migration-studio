@@ -58,10 +58,9 @@ def _from_json_ld(html: str, page_url: str) -> list[ExtractedOpportunity]:
             name = node.get("name") or node.get("headline")
             if not name:
                 continue
-            # Require funding-ish signal in name/description for generic WebPage nodes
             blob = f"{name} {node.get('description') or ''}"
             if typ in ("", "webpage") and not re.search(
-                r"grant|funding|fund|opportunity|tender|call for", blob, re.I
+                r"grant|funding|fund|opportunity|tender|call for|project", blob, re.I
             ):
                 continue
             url = node.get("url") or page_url
@@ -82,7 +81,6 @@ def _from_json_ld(html: str, page_url: str) -> list[ExtractedOpportunity]:
 
 
 def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
-    """Grants.gov — prefer opportunity titles in listing markup / meta."""
     out: list[ExtractedOpportunity] = []
     meta = _meta_map(html)
     for m in re.finditer(
@@ -126,11 +124,48 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
 
 
 def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
+    """AfDB portfolio tables + article links. Amounts/deadlines left null unless explicit."""
     out: list[ExtractedOpportunity] = []
+    seen: set[str] = set()
+
+    # Table rows: project id link + project name link
+    for m in re.finditer(
+        r'<tr[^>]*>\s*<td[^>]*>\s*<a[^>]+href=["\']([^"\']+)["\'][^>]*>(P-[A-Z0-9-]+)</a>'
+        r'.*?href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+        html,
+        re.I | re.S,
+    ):
+        id_href, project_id, name_href, title_html = m.group(1), m.group(2), m.group(3), m.group(4)
+        title = clean_text(title_html)
+        if len(title) < 8:
+            continue
+        url = urljoin(page_url, name_href or id_href)
+        key = url.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        # Geography / sector may appear in adjacent cells — capture row text lightly
+        row_snippet = clean_text(m.group(0))[:400]
+        out.append(
+            ExtractedOpportunity(
+                title=title[:500],
+                funder="African Development Bank",
+                source_url=url[:1000],
+                opportunity_type="other",  # portfolio mixes loans/grants/equity — not assumed grant
+                summary=f"AfDB project {project_id}. {row_snippet[:240]}"[:2000],
+                evidence_quotes=[project_id, title[:300], row_snippet[:200]],
+            )
+        )
+        if len(out) >= 25:
+            return out
+
     for item in _from_json_ld(html, page_url):
         if not item.funder:
             item.funder = "African Development Bank"
-        out.append(item)
+        if item.source_url.lower() not in seen:
+            seen.add(item.source_url.lower())
+            out.append(item)
+
     for m in re.finditer(
         r'<article[^>]*>.*?<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
         html,
@@ -142,41 +177,22 @@ def parse_afdb(html: str, page_url: str) -> list[ExtractedOpportunity]:
             continue
         if not re.search(r"grant|fund|financ|project|tender|opportunity", title, re.I):
             continue
+        url = urljoin(page_url, href)
+        if url.lower() in seen:
+            continue
+        seen.add(url.lower())
         out.append(
             ExtractedOpportunity(
                 title=title[:500],
                 funder="African Development Bank",
-                source_url=urljoin(page_url, href)[:1000],
-                opportunity_type="grant",
+                source_url=url[:1000],
+                opportunity_type="other",
                 evidence_quotes=[title[:300]],
             )
         )
         if len(out) >= 25:
             break
-    # Funding-related same-host links outside articles
-    if len(out) < 3:
-        for m in re.finditer(
-            r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-            html,
-            re.I | re.S,
-        ):
-            href, inner = m.group(1), m.group(2)
-            title = clean_text(inner)
-            if len(title) < 12:
-                continue
-            if not re.search(r"grant|fund|financ|tender|opportunity", title, re.I):
-                continue
-            out.append(
-                ExtractedOpportunity(
-                    title=title[:500],
-                    funder="African Development Bank",
-                    source_url=urljoin(page_url, href)[:1000],
-                    opportunity_type="grant",
-                    evidence_quotes=[title[:300]],
-                )
-            )
-            if len(out) >= 25:
-                break
+
     if not out:
         return extract_candidates_from_html(html, page_url)
     for item in out:
