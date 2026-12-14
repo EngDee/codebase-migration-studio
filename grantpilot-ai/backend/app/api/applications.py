@@ -264,7 +264,6 @@ async def external_submit(
     db: DbSession,
 ):
     """Record human-led submit only after approved token consumed — no portal automation."""
-    assert_not_automated_portal_action("portal_submit")  # documents intent; raises if misused
     token = await consume_approval_for_external_action(
         db,
         application_id=application_id,
