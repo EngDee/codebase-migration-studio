@@ -1,6 +1,7 @@
 """In-app style notifications delivered primarily via email (dry-run safe)."""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -105,6 +106,19 @@ def notify_founder_approval_decided(
     )
 
 
+def communication_content_digest(
+    to_addresses: list[str], subject: str, body: str
+) -> str:
+    material = "|".join(
+        [
+            ",".join(sorted(a.strip().lower() for a in to_addresses)),
+            (subject or "").strip(),
+            (body or "").strip(),
+        ]
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
 def build_follow_up_payload(
     *,
     to_addresses: list[str],
@@ -112,11 +126,21 @@ def build_follow_up_payload(
     body: str,
     reply_to: str | None,
     approval_token_id: str,
+    application_id: str,
+    organisation_id: str,
 ) -> dict[str, Any]:
-    """Payload for Celery send_communication — always marks approval consumed."""
+    """Payload for Celery send_communication.
+
+    Worker ignores any client-supplied approval_already_consumed flag and
+    re-verifies the persisted approval token + content digest.
+    """
+    digest = communication_content_digest(to_addresses, subject, body)
     return {
-        "approval_already_consumed": True,
+        "action": "send_funder_email",
         "approval_token_id": approval_token_id,
+        "application_id": application_id,
+        "organisation_id": organisation_id,
+        "content_digest": digest,
         "to_addresses": to_addresses,
         "subject": subject,
         "body": body,
