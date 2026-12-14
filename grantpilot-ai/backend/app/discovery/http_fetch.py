@@ -40,10 +40,14 @@ class FetchResult:
 
 
 def _is_blocked_ip(ip: str) -> bool:
+    """True only when *ip* is a literal private/loopback/reserved address.
+
+    Hostnames are not IPs — return False so callers can fall through to DNS checks.
+    """
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
-        return True
+        return False
     return bool(
         addr.is_private
         or addr.is_loopback
@@ -84,11 +88,9 @@ def validate_public_https_url(url: str, *, check_dns: bool = True) -> str | None
         return "missing_host"
     if host in METADATA_HOSTS:
         return "metadata_host_blocked"
-    try:
-        if _is_blocked_ip(host):
-            return "private_ip_blocked"
-    except Exception:
-        pass
+    # Literal IP in the host position (e.g. https://10.0.0.1/)
+    if _is_blocked_ip(host):
+        return "private_ip_blocked"
     if check_dns and _host_resolves_to_blocked(host):
         return "resolved_private_or_blocked"
     return None
