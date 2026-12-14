@@ -52,6 +52,16 @@ export type EligibilityResult = {
   match_gaps?: string[];
 };
 
+export type ApplicationRecord = {
+  id: string;
+  organisation_id: string;
+  opportunity_id: string;
+  status: string;
+  eligibility_json: string | null;
+  draft_json: string | null;
+  quality_json: string | null;
+};
+
 export type SavedOpportunity = {
   id: string;
   organisation_id: string;
@@ -192,6 +202,41 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ opportunity_id }),
     }) as Promise<EligibilityResult>,
+  listApplications: () => request("/api/v1/applications") as Promise<ApplicationRecord[]>,
+  createApplication: (opportunity_id: string) =>
+    request("/api/v1/applications", {
+      method: "POST",
+      body: JSON.stringify({ opportunity_id }),
+    }) as Promise<ApplicationRecord>,
+  runApplicationEligibility: (application_id: string) =>
+    request(`/api/v1/applications/${application_id}/run-eligibility`, {
+      method: "POST",
+    }) as Promise<ApplicationRecord>,
+  runApplicationDraft: (application_id: string) =>
+    request(`/api/v1/applications/${application_id}/run-draft`, {
+      method: "POST",
+    }) as Promise<ApplicationRecord>,
+  requestApplicationApproval: (application_id: string, action = "external_submit") =>
+    request(`/api/v1/applications/${application_id}/request-approval`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }) as Promise<{
+      application_id: string;
+      application_status: string;
+      token: string;
+      action: string;
+      expires_at: string | null;
+    }>,
+  decideApplicationApproval: (tokenValue: string, decide: "approved" | "rejected") =>
+    request("/api/v1/applications/approvals/decide", {
+      method: "POST",
+      body: JSON.stringify({ token: tokenValue, decide }),
+    }) as Promise<{ token_status: string; application_id: string; application_status: string | null }>,
+  externalSubmitApplication: (application_id: string, note?: string) =>
+    request(`/api/v1/applications/${application_id}/external-submit`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }) as Promise<{ status: string; application_id: string; detail: string }>,
   listSaved: () => request("/api/v1/saved-opportunities") as Promise<SavedOpportunity[]>,
   saveOpportunity: (opportunity_id: string, status = "saved", notes?: string) =>
     request("/api/v1/saved-opportunities", {
