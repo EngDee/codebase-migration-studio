@@ -12,6 +12,7 @@ from app.agents.proposal import draft_proposal
 from app.agents.quality import review_draft
 from app.agents.schemas import DocumentSnapshot, OpportunitySnapshot, ProfileSnapshot
 from app.deps import CurrentContext, DbSession, write_audit
+from app.discovery.registry import ACTIONABLE_RECORD_TYPES, is_actionable_record
 from app.models import Application, Document, FundingOpportunity, StartupProfile, User
 from app.services.notifications import (
     notify_founder_approval_decided,
@@ -49,6 +50,11 @@ class ApplicationOut(BaseModel):
 
 class ApprovalRequestIn(BaseModel):
     action: str = "external_submit"
+    # Optional message binding for send_funder_email at request time
+    to_email: str | None = None
+    subject: str | None = None
+    body: str | None = None
+    reply_to: str | None = None
 
 
 class ApprovalDecideIn(BaseModel):
@@ -58,6 +64,31 @@ class ApprovalDecideIn(BaseModel):
 
 class ExternalSubmitIn(BaseModel):
     note: str | None = None
+
+
+def _assert_actionable_opportunity(opp: FundingOpportunity) -> None:
+    """Unverified and non-actionable records cannot start applications."""
+    rt = (getattr(opp, "record_type", None) or "other").lower()
+    vs = (opp.verification_status or "").lower()
+    if vs == "sample":
+        # Sample fixtures allowed in test/dev demos only
+        return
+    if vs != "verified":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Opportunity is not verified (status={vs}). "
+                "Unverified records cannot be used for actionable applications."
+            ),
+        )
+    if rt not in ACTIONABLE_RECORD_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Opportunity record_type={rt} is not actionable. "
+                "Project portfolio and similar records cannot be treated as open funding calls."
+            ),
+        )
 
 
 @router.get("", response_model=list[ApplicationOut])
@@ -73,6 +104,7 @@ async def create_application(body: CreateApplicationIn, ctx: CurrentContext, db:
     opp = await db.get(FundingOpportunity, body.opportunity_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
+    _assert_actionable_opportunity(opp)
     app = await create_or_get_application(
         db,
         organisation_id=ctx["organisation_id"],
@@ -187,11 +219,33 @@ async def request_approval(
     if app.status not in ("draft", "pending_approval"):
         raise HTTPException(status_code=400, detail="Application must be in draft to request approval")
 
+    message_preview = None
+    content_digest = None
+    if body.action == "send_funder_email":
+        if not (body.to_email and body.subject and body.body):
+            raise HTTPException(
+                status_code=400,
+                detail="send_funder_email requires to_email, subject, and body at approval-request time",
+            )
+        from app.services.notifications import communication_content_digest
+
+        message_preview = {
+            "to_email": body.to_email,
+            "reply_to": body.reply_to,
+            "subject": body.subject,
+            "body": body.body,
+        }
+        content_digest = communication_content_digest(
+            [body.to_email], body.subject, body.body
+        )
+
     token = await issue_approval_token(
         db,
         application=app,
         action=body.action,
         requested_by=ctx["user_id"],
+        content_digest=content_digest,
+        message_preview=message_preview,
     )
     note = await notify_founder_approval_requested(
         db,
@@ -207,7 +261,7 @@ async def request_approval(
         "application.request_approval",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"{token.id};notify={note.status}",
+        f"{token.id};notify={note.status};digest={content_digest or ''}",
     )
     await db.commit()
     return {
@@ -216,6 +270,8 @@ async def request_approval(
         "token": token.token,
         "action": token.action,
         "expires_at": token.expires_at.isoformat() if token.expires_at else None,
+        "message_preview": message_preview,
+        "content_digest": content_digest,
         "founder_notification": {
             "status": note.status,
             "detail": note.detail,
@@ -253,6 +309,8 @@ async def approval_decide(body: ApprovalDecideIn, ctx: CurrentContext, db: DbSes
         "token_status": row.status,
         "application_id": row.application_id,
         "application_status": app.status if app else None,
+        "message_preview": json.loads(row.message_preview_json) if row.message_preview_json else None,
+        "content_digest": row.content_digest,
     }
 
 

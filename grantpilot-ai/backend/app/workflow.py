@@ -1,8 +1,10 @@
 """Application state machine + approval gates for external actions."""
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
@@ -24,7 +26,6 @@ EXTERNAL_ACTIONS = frozenset({"external_submit", "send_funder_email"})
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
-    """Normalize SQLite-naive timestamps for comparison with aware UTC now()."""
     if dt is None:
         return None
     if dt.tzinfo is None:
@@ -92,6 +93,8 @@ async def issue_approval_token(
     action: str,
     requested_by: str | None,
     ttl_hours: int = 72,
+    content_digest: str | None = None,
+    message_preview: dict[str, Any] | None = None,
 ) -> ApprovalToken:
     if action not in EXTERNAL_ACTIONS and action != "approve_application":
         raise HTTPException(status_code=400, detail="Unknown approval action")
@@ -111,6 +114,8 @@ async def issue_approval_token(
         action=action,
         status="pending",
         requested_by=requested_by,
+        content_digest=content_digest,
+        message_preview_json=json.dumps(message_preview) if message_preview else None,
         expires_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
     )
     db.add(token)
@@ -166,11 +171,7 @@ async def consume_approval_for_external_action(
     action: str,
     content_digest: str | None = None,
 ) -> ApprovalToken:
-    """Atomically consume one approved token — resists concurrent double-spend.
-
-    For send_funder_email, content_digest binds the consume to exact
-    recipient/subject/body so workers can reject payload substitution.
-    """
+    """Atomically consume one approved token — resists concurrent double-spend."""
     if action not in EXTERNAL_ACTIONS:
         raise HTTPException(status_code=400, detail="Not an external action")
 
@@ -207,9 +208,17 @@ async def consume_approval_for_external_action(
         token.status = "expired"
         raise HTTPException(status_code=403, detail="Approval token expired")
 
+    # Reject changed message when digest was bound at approval-request time
+    if action == "send_funder_email" and token.content_digest and content_digest:
+        if token.content_digest != content_digest.strip():
+            raise HTTPException(
+                status_code=403,
+                detail="Message content does not match the approved digest; re-request approval",
+            )
+
     now = datetime.now(timezone.utc)
     values: dict = {"status": "consumed", "decided_at": token.decided_at or now}
-    if content_digest:
+    if content_digest and not token.content_digest:
         values["content_digest"] = content_digest.strip()
 
     upd = await db.execute(

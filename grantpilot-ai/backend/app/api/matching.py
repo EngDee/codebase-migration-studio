@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.deps import CurrentContext, DbSession
+from app.discovery.registry import ACTIONABLE_RECORD_TYPES
 from app.models import FundingOpportunity, StartupProfile
 from app.services.matching import match_many
 
@@ -28,6 +29,7 @@ class MatchOut(BaseModel):
     funder: str | None = None
     verification_status: str | None = None
     opportunity_type: str | None = None
+    record_type: str | None = None
     source_url: str | None = None
 
 
@@ -37,9 +39,13 @@ async def list_matches(
     db: DbSession,
     min_score: float = Query(default=0.0, ge=0.0, le=1.0),
     include_unverified: bool = Query(default=False),
+    include_non_actionable: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=100),
 ):
-    """Rank opportunities against the org profile. Does not claim formal eligibility."""
+    """Rank opportunities against the org profile. Does not claim formal eligibility.
+
+    By default excludes project_portfolio and other non-actionable record types.
+    """
     profile = (
         await db.execute(
             select(StartupProfile).where(StartupProfile.organisation_id == ctx["organisation_id"])
@@ -52,7 +58,15 @@ async def list_matches(
     else:
         q = q.where(FundingOpportunity.verification_status != "rejected")
 
-    opps = list((await db.execute(q.limit(200))).scalars().all())
+    opps = list((await db.execute(q.limit(300))).scalars().all())
+    if not include_non_actionable:
+        opps = [
+            o
+            for o in opps
+            if (getattr(o, "record_type", None) or "other") in ACTIONABLE_RECORD_TYPES
+            or (o.verification_status or "") == "sample"
+        ]
+
     ranked = match_many(profile, opps, min_score=min_score)[:limit]
     by_id = {o.id: o for o in opps}
 
@@ -70,6 +84,7 @@ async def list_matches(
                 funder=o.funder if o else None,
                 verification_status=o.verification_status if o else None,
                 opportunity_type=o.opportunity_type if o else None,
+                record_type=getattr(o, "record_type", None) if o else None,
                 source_url=o.source_url if o else None,
             )
         )
