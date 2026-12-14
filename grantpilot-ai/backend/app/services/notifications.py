@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import User
+from app.models import Membership, User
 from app.services.email import EmailResult, send_email
 
 
@@ -26,6 +26,17 @@ async def resolve_founder_email(db: AsyncSession, user_id: str | None) -> str | 
     return user.email if user else None
 
 
+async def resolve_org_contact_email(db: AsyncSession, organisation_id: str) -> str | None:
+    result = await db.execute(
+        select(User)
+        .join(Membership, Membership.user_id == User.id)
+        .where(Membership.organisation_id == organisation_id)
+        .limit(1)
+    )
+    user = result.scalar_one_or_none()
+    return user.email if user else None
+
+
 async def notify_founder_approval_requested(
     db: AsyncSession,
     *,
@@ -36,19 +47,10 @@ async def notify_founder_approval_requested(
     token_hint: str,
     expires_at: str | None,
 ) -> NotificationResult:
-    """Email the requesting founder that an approval token was issued.
-
-    Does not include the full token in production copy when long; includes
-    a short hint for dry-run/test visibility. Token is still returned on API.
-    """
+    """Email the requesting founder that an approval token was issued."""
     to_email = await resolve_founder_email(db, user_id)
     if not to_email:
-        # Fallback: any user on the org
-        result = await db.execute(
-            select(User).where(User.organisation_id == organisation_id).limit(1)
-        )
-        user = result.scalar_one_or_none()
-        to_email = user.email if user else None
+        to_email = await resolve_org_contact_email(db, organisation_id)
 
     if not to_email:
         return NotificationResult(
