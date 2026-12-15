@@ -201,11 +201,35 @@ class ApprovalToken(Base):
     requested_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     decided_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     content_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # Optional preview payload shown to founder at request time (JSON)
     message_preview_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EmailOutbox(Base):
+    """Transactional outbox for funder emails — delivered only after provider confirmation."""
+
+    __tablename__ = "email_outbox"
+    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_email_outbox_idempotency"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    application_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    approval_token_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    to_addresses_json: Mapped[str] = mapped_column(Text, nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_to: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    content_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class PaymentEvent(Base):

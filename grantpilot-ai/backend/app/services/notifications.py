@@ -47,6 +47,7 @@ async def notify_founder_approval_requested(
     action: str,
     token_hint: str,
     expires_at: str | None,
+    message_preview: dict[str, Any] | None = None,
 ) -> NotificationResult:
     """Email the requesting founder that an approval token was issued."""
     to_email = await resolve_founder_email(db, user_id)
@@ -67,6 +68,17 @@ async def notify_founder_approval_requested(
         f"Action: {action}\n"
         f"Expires: {expires_at or 'n/a'}\n"
         f"Token (store securely): {token_hint}\n\n"
+    )
+    if message_preview:
+        body += (
+            "--- Exact final message to be sent (immutable) ---\n"
+            f"To: {message_preview.get('to_email')}\n"
+            f"Reply-To: {message_preview.get('reply_to') or '(none)'}\n"
+            f"Subject: {message_preview.get('subject')}\n\n"
+            f"{message_preview.get('body') or ''}\n"
+            "--- End of final message ---\n\n"
+        )
+    body += (
         "Open GrantPilot → Applications to approve or reject.\n"
         "External submit and funder email stay blocked until you approve.\n"
         "GrantPilot never posts to funder portals automatically.\n"
@@ -106,12 +118,28 @@ def notify_founder_approval_decided(
     )
 
 
+def funder_email_footer(*, opportunity_title: str | None = None) -> str:
+    footer = (
+        "\n\n---\nSent via GrantPilot with explicit founder approval. "
+        "This message does not bypass funder portal requirements."
+    )
+    if opportunity_title:
+        footer += f"\nOpportunity reference: {opportunity_title}"
+    return footer
+
+
 def communication_content_digest(
-    to_addresses: list[str], subject: str, body: str
+    to_addresses: list[str],
+    subject: str,
+    body: str,
+    *,
+    reply_to: str | None = None,
 ) -> str:
+    """Digest over the complete immutable message (recipients, reply-to, subject, final body)."""
     material = "|".join(
         [
             ",".join(sorted(a.strip().lower() for a in to_addresses)),
+            (reply_to or "").strip().lower(),
             (subject or "").strip(),
             (body or "").strip(),
         ]
@@ -128,18 +156,15 @@ def build_follow_up_payload(
     approval_token_id: str,
     application_id: str,
     organisation_id: str,
+    outbox_id: str | None = None,
 ) -> dict[str, Any]:
-    """Payload for Celery send_communication.
-
-    Worker ignores any client-supplied approval_already_consumed flag and
-    re-verifies the persisted approval token + content digest.
-    """
-    digest = communication_content_digest(to_addresses, subject, body)
+    digest = communication_content_digest(to_addresses, subject, body, reply_to=reply_to)
     return {
         "action": "send_funder_email",
         "approval_token_id": approval_token_id,
         "application_id": application_id,
         "organisation_id": organisation_id,
+        "outbox_id": outbox_id,
         "content_digest": digest,
         "to_addresses": to_addresses,
         "subject": subject,
