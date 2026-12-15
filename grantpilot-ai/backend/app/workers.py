@@ -7,9 +7,7 @@ from datetime import datetime, timezone
 
 from celery import Celery
 from celery.schedules import crontab
-from sqlalchemy import update
 
-from app.services.notifications import communication_content_digest
 from app.services.safety import (
     assert_not_automated_portal_action,
     discovery_live_enabled,
@@ -28,6 +26,10 @@ _beat: dict = {
             hour=os.getenv("GRANTPILOT_DISCOVERY_CRON_HOUR", "3"),
         ),
         "kwargs": {"use_fixtures": True, "triggered_by": "celery-beat"},
+    },
+    "outbox-recovery": {
+        "task": "app.workers.recover_outbox",
+        "schedule": float(os.getenv("GRANTPILOT_OUTBOX_RECOVERY_INTERVAL_SECONDS", "60")),
     },
 }
 
@@ -51,6 +53,7 @@ celery_app.conf.update(
     task_routes={
         "app.workers.run_discovery": {"queue": "discovery"},
         "app.workers.send_communication": {"queue": "communications"},
+        "app.workers.recover_outbox": {"queue": "communications"},
         "app.workers.forbidden_portal_submit": {"queue": "default"},
     },
     worker_prefetch_multiplier=1,
@@ -61,9 +64,21 @@ celery_app.conf.update(
     enable_utc=True,
 )
 
+# In-process activity stamp for ops endpoint (best-effort; multi-replica uses DB later)
+_LAST_WORKER_ACTIVITY: dict[str, str] = {}
+
 
 def _run_async(coro):
     return asyncio.run(coro)
+
+
+def _stamp_activity(kind: str) -> None:
+    _LAST_WORKER_ACTIVITY[kind] = datetime.now(timezone.utc).isoformat()
+    _LAST_WORKER_ACTIVITY["any"] = _LAST_WORKER_ACTIVITY[kind]
+
+
+def last_worker_activity() -> dict[str, str]:
+    return dict(_LAST_WORKER_ACTIVITY)
 
 
 @celery_app.task(name="app.workers.run_discovery", bind=True, max_retries=2)
@@ -99,7 +114,9 @@ def run_discovery(
             )
 
     try:
-        return _run_async(_inner())
+        result = _run_async(_inner())
+        _stamp_activity("discovery")
+        return result
     except Exception as exc:  # noqa: BLE001
         raise self.retry(exc=exc, countdown=60)
 
@@ -108,8 +125,8 @@ def run_discovery(
 def send_communication(payload: dict | None = None) -> dict:
     """Process funder email only via durable outbox (no direct SMTP fallback).
 
-    Requires payload["outbox_id"]. Worker claims committed pending/retryable rows,
-    independently verifies approval + digest, then sends the stored message.
+    Requires payload["outbox_id"]. Optional organisation_id from enqueue is validated
+    against the row. Worker sets transaction-local tenant GUC from the row.
     """
     payload = payload or {}
     action = payload.get("action") or "send_funder_email"
@@ -128,16 +145,66 @@ def send_communication(payload: dict | None = None) -> dict:
             ),
         }
 
+    organisation_id = (payload.get("organisation_id") or "").strip() or None
+
     from app.db import SessionLocal
     from app.services.outbox import process_outbox_row
 
     async def _via_outbox():
         async with SessionLocal() as db:
-            result = await process_outbox_row(db, outbox_id)
+            result = await process_outbox_row(
+                db, outbox_id, expected_organisation_id=organisation_id
+            )
             await db.commit()
             return result
 
-    return _run_async(_via_outbox())
+    result = _run_async(_via_outbox())
+    _stamp_activity("outbox")
+    return result
+
+
+@celery_app.task(name="app.workers.recover_outbox")
+def recover_outbox() -> dict:
+    """Periodic recovery: reclaim stale processing + dispatch pending/retryable.
+
+    Safe under concurrent recovery workers: claim is atomic; already-delivered is no-op.
+    Does not require the original API request to still be alive.
+    """
+    from app.db import SessionLocal
+    from app.services.outbox import (
+        list_dispatch_candidates,
+        process_outbox_row,
+        reclaim_stale_processing,
+    )
+
+    async def _recover():
+        async with SessionLocal() as db:
+            reclaimed = await reclaim_stale_processing(db)
+            await db.commit()
+
+        results: list[dict] = []
+        async with SessionLocal() as db:
+            candidates = await list_dispatch_candidates(db)
+            await db.commit()
+
+        for outbox_id, organisation_id in candidates:
+            async with SessionLocal() as db:
+                r = await process_outbox_row(
+                    db, outbox_id, expected_organisation_id=organisation_id
+                )
+                await db.commit()
+                results.append({"outbox_id": outbox_id, "status": r.get("status")})
+
+        return {
+            "status": "ok",
+            "stale_reclaimed": reclaimed,
+            "candidates": len(candidates),
+            "results": results,
+        }
+
+    out = _run_async(_recover())
+    _stamp_activity("outbox_recovery")
+    return out
 
 
 @celery_app.task(name="app.workers.forbidden_portal_submit")
