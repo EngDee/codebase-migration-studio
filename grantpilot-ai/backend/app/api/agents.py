@@ -16,7 +16,7 @@ from app.agents.schemas import (
 )
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import Document, FundingOpportunity, StartupProfile
-from app.services.matching import score_match
+from app.services.opportunity_gate import assert_opportunity_usable
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -48,6 +48,13 @@ async def _load_opportunity(db, opportunity_id: str) -> FundingOpportunity:
     return opp
 
 
+def _gate_or_400(opp: FundingOpportunity, *, for_external_action: bool = False) -> None:
+    try:
+        assert_opportunity_usable(opp, for_external_action=for_external_action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _profile_snap(p: StartupProfile) -> ProfileSnapshot:
     return ProfileSnapshot(
         company_name=p.company_name,
@@ -77,6 +84,7 @@ def _opp_snap(o: FundingOpportunity) -> OpportunitySnapshot:
 async def run_eligibility(body: OpportunityRequest, ctx: CurrentContext, db: DbSession):
     profile = await _load_profile(db, ctx["organisation_id"])
     opp = await _load_opportunity(db, body.opportunity_id)
+    _gate_or_400(opp)
     # Full handoff: structured fields + match rank
     result = assess_eligibility_from_models(profile, opp)
     await write_audit(
@@ -95,6 +103,7 @@ async def run_proposal(body: ProposalRequest, ctx: CurrentContext, db: DbSession
     org_id = ctx["organisation_id"]
     profile = await _load_profile(db, org_id)
     opp = await _load_opportunity(db, body.opportunity_id)
+    _gate_or_400(opp)
     docs_result = await db.execute(select(Document).where(Document.organisation_id == org_id))
     docs = [
         DocumentSnapshot(filename=d.filename, category=d.category)
@@ -108,6 +117,7 @@ async def run_proposal(body: ProposalRequest, ctx: CurrentContext, db: DbSession
 
 @router.post("/quality", response_model=QualityReview)
 async def run_quality(body: QualityRequest, ctx: CurrentContext, db: DbSession):
+    # Quality reviews a provided draft only; no opportunity load path.
     review = review_draft(body.draft)
     await write_audit(
         db,
