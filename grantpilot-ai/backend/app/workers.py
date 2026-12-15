@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 from datetime import datetime, timezone
 
 from celery import Celery
 from celery.schedules import crontab
-from sqlalchemy import select, update
+from sqlalchemy import update
 
+from app.services.notifications import communication_content_digest
 from app.services.safety import (
     assert_not_automated_portal_action,
     discovery_live_enabled,
@@ -20,8 +20,6 @@ redis_url = os.getenv("GRANTPILOT_REDIS_URL", "redis://localhost:6379/0")
 
 celery_app = Celery("grantpilot", broker=redis_url, backend=redis_url)
 
-# Beat: fixture discovery daily by default (offline / CI-safe).
-# Optional live scan only when GRANTPILOT_DISCOVERY_LIVE=true AND schedule fixtures disabled.
 _beat: dict = {
     "discovery-scheduled-fixtures": {
         "task": "app.workers.run_discovery",
@@ -68,22 +66,8 @@ def _run_async(coro):
     return asyncio.run(coro)
 
 
-def _content_digest(to_addresses: list[str], subject: str, body: str) -> str:
-    material = "|".join(
-        [
-            ",".join(sorted(a.strip().lower() for a in to_addresses)),
-            (subject or "").strip(),
-            (body or "").strip(),
-        ]
-    )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
-
-
 async def _authorize_and_redeem_communication(payload: dict) -> dict:
-    """Independently verify persisted approval; single-use redeem prevents replay.
-
-    Does NOT trust approval_already_consumed Boolean from the queue payload.
-    """
+    """Independently verify persisted approval; single-use redeem prevents replay."""
     from app.db import SessionLocal
     from app.models import Application, ApprovalToken
     from app.workflow import _as_utc
@@ -95,6 +79,7 @@ async def _authorize_and_redeem_communication(payload: dict) -> dict:
     to_addresses = list(payload.get("to_addresses") or [])
     subject = str(payload.get("subject") or "")
     body = str(payload.get("body") or "")
+    reply_to = payload.get("reply_to")
 
     if not token_id or not application_id or not organisation_id:
         return {
@@ -104,7 +89,9 @@ async def _authorize_and_redeem_communication(payload: dict) -> dict:
     if action != "send_funder_email":
         return {"status": "rejected", "detail": f"Unsupported communication action: {action}"}
 
-    expected_digest = _content_digest(to_addresses, subject, body)
+    expected_digest = communication_content_digest(
+        to_addresses, subject, body, reply_to=reply_to
+    )
     claimed_digest = (payload.get("content_digest") or "").strip()
     if claimed_digest and claimed_digest != expected_digest:
         return {"status": "rejected", "detail": "content_digest mismatch"}
@@ -155,7 +142,6 @@ async def _authorize_and_redeem_communication(payload: dict) -> dict:
                 "detail": f"Application status {app_row.status} is not eligible for funder email",
             }
 
-        # Single-use atomic redeem: consumed -> delivered
         now = datetime.now(timezone.utc)
         upd = await db.execute(
             update(ApprovalToken)
@@ -185,10 +171,6 @@ def run_discovery(
     region: str | None = None,
     triggered_by: str | None = None,
 ) -> dict:
-    """Scheduled/on-demand discovery.
-
-    Defaults to fixtures (offline). Live requires GRANTPILOT_DISCOVERY_LIVE.
-    """
     force_fixtures = scheduled_discovery_must_use_fixtures()
     if force_fixtures:
         use_fixtures = True
@@ -229,7 +211,19 @@ def send_communication(payload: dict | None = None) -> dict:
     except PermissionError as exc:
         return {"status": "rejected", "detail": str(exc)}
 
-    # Intentionally ignore approval_already_consumed — verify persisted record only.
+    outbox_id = (payload.get("outbox_id") or "").strip()
+    if outbox_id:
+        from app.db import SessionLocal
+        from app.services.outbox import process_outbox_row
+
+        async def _via_outbox():
+            async with SessionLocal() as db:
+                result = await process_outbox_row(db, outbox_id)
+                await db.commit()
+                return result
+
+        return _run_async(_via_outbox())
+
     auth = _run_async(_authorize_and_redeem_communication(payload))
     if auth.get("status") != "authorized":
         return auth
@@ -253,7 +247,6 @@ def send_communication(payload: dict | None = None) -> dict:
 
 @celery_app.task(name="app.workers.forbidden_portal_submit")
 def forbidden_portal_submit(payload: dict | None = None) -> dict:
-    """Explicit sink — any attempt at automated portal submit is rejected."""
     try:
         assert_not_automated_portal_action("portal_submit")
     except PermissionError as exc:
