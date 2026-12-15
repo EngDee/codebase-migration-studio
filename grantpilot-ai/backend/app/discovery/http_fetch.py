@@ -23,6 +23,7 @@ METADATA_HOSTS = {
     "metadata.google.internal",
     "metadata",
     "169.254.169.254",
+    "metadata.azure.com",
 }
 
 
@@ -40,10 +41,7 @@ class FetchResult:
 
 
 def _is_blocked_ip(ip: str) -> bool:
-    """True only when *ip* is a literal private/loopback/reserved address.
-
-    Hostnames are not IPs — return False so callers can fall through to DNS checks.
-    """
+    """True only when *ip* is a literal private/loopback/reserved address."""
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
@@ -58,6 +56,22 @@ def _is_blocked_ip(ip: str) -> bool:
     )
 
 
+def resolve_host_ips(hostname: str) -> list[str]:
+    host = (hostname or "").lower().strip(".")
+    if not host:
+        return []
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return []
+    ips: list[str] = []
+    for info in infos:
+        ip = info[4][0]
+        if ip not in ips:
+            ips.append(ip)
+    return ips
+
+
 def _host_resolves_to_blocked(hostname: str) -> bool:
     host = (hostname or "").lower().strip(".")
     if not host:
@@ -66,16 +80,10 @@ def _host_resolves_to_blocked(hostname: str) -> bool:
         return True
     if any(host.endswith(suf) for suf in BLOCKED_HOST_SUFFIXES):
         return True
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return True
-    for info in infos:
-        sockaddr = info[4]
-        ip = sockaddr[0]
-        if _is_blocked_ip(ip):
-            return True
-    return False
+    ips = resolve_host_ips(host)
+    if not ips:
+        return True  # fail closed on DNS failure
+    return any(_is_blocked_ip(ip) for ip in ips)
 
 
 def validate_public_https_url(url: str, *, check_dns: bool = True) -> str | None:
@@ -88,12 +96,26 @@ def validate_public_https_url(url: str, *, check_dns: bool = True) -> str | None
         return "missing_host"
     if host in METADATA_HOSTS:
         return "metadata_host_blocked"
-    # Literal IP in the host position (e.g. https://10.0.0.1/)
     if _is_blocked_ip(host):
         return "private_ip_blocked"
     if check_dns and _host_resolves_to_blocked(host):
         return "resolved_private_or_blocked"
     return None
+
+
+class _SSRFProtectedTransport(httpx.AsyncHTTPTransport):
+    """Re-validate destination IP at connection time (mitigate DNS rebinding)."""
+
+    def __init__(self, *, skip_dns_check: bool = False, **kwargs):
+        super().__init__(**kwargs)
+        self._skip_dns_check = skip_dns_check
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if not self._skip_dns_check:
+            err = validate_public_https_url(str(request.url), check_dns=True)
+            if err:
+                raise httpx.RequestError(f"ssrf_blocked:{err}", request=request)
+        return await super().handle_async_request(request)
 
 
 async def fetch_allowlisted_url(
@@ -132,6 +154,7 @@ async def fetch_allowlisted_url(
             raise httpx.RequestError(f"redirect_ssrf:{err}:{hop}", request=request)
 
     client = client or httpx.AsyncClient(
+        transport=_SSRFProtectedTransport(skip_dns_check=skip_dns_check),
         follow_redirects=True,
         timeout=timeout,
         headers={
@@ -142,7 +165,6 @@ async def fetch_allowlisted_url(
         max_redirects=5,
     )
     try:
-        # Non-streaming GET/POST so MockTransport and size caps both work.
         if method.upper() == "POST":
             resp = await client.post(url, json=json_body or {})
         else:

@@ -6,9 +6,9 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.deps import CurrentContext, DbSession
-from app.discovery.registry import ACTIONABLE_RECORD_TYPES
 from app.models import FundingOpportunity, StartupProfile
 from app.services.matching import match_many
+from app.services.opportunity_gate import evaluate_opportunity
 
 router = APIRouter(prefix="/api/v1/matches", tags=["matching"])
 
@@ -38,14 +38,9 @@ async def list_matches(
     ctx: CurrentContext,
     db: DbSession,
     min_score: float = Query(default=0.0, ge=0.0, le=1.0),
-    include_unverified: bool = Query(default=False),
-    include_non_actionable: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=100),
 ):
-    """Rank opportunities against the org profile. Does not claim formal eligibility.
-
-    By default excludes project_portfolio and other non-actionable record types.
-    """
+    """Rank gate-passing opportunities against the org profile. Does not claim formal eligibility."""
     profile = (
         await db.execute(
             select(StartupProfile).where(StartupProfile.organisation_id == ctx["organisation_id"])
@@ -53,19 +48,12 @@ async def list_matches(
     ).scalar_one_or_none()
 
     q = select(FundingOpportunity).where(FundingOpportunity.status == "active")
-    if not include_unverified:
-        q = q.where(FundingOpportunity.verification_status.in_(["verified", "sample"]))
-    else:
-        q = q.where(FundingOpportunity.verification_status != "rejected")
-
-    opps = list((await db.execute(q.limit(300))).scalars().all())
-    if not include_non_actionable:
-        opps = [
-            o
-            for o in opps
-            if (getattr(o, "record_type", None) or "other") in ACTIONABLE_RECORD_TYPES
-            or (o.verification_status or "") == "sample"
-        ]
+    opps_raw = list((await db.execute(q.limit(300))).scalars().all())
+    opps = [
+        o
+        for o in opps_raw
+        if evaluate_opportunity(o, require_actionable=True, for_external_action=False).ok
+    ]
 
     ranked = match_many(profile, opps, min_score=min_score)[:limit]
     by_id = {o.id: o for o in opps}
