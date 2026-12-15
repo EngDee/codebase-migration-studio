@@ -3,6 +3,8 @@
 Founder notification emails (approval request / decision) are intentional and
 must not be confused with funder communications in outbox assertions.
 """
+import os
+
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -11,6 +13,9 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
+
+# Ensure dispatch runs inline in tests
+os.environ.setdefault("GRANTPILOT_ENV", "test")
 
 
 def _messages_to(recipient: str):
@@ -170,8 +175,10 @@ async def test_follow_up_sends_after_email_approval():
             },
         )
         assert sent.status_code == 200, sent.text
-        assert sent.json()["status"] in ("dry_run", "delivered")
-        assert sent.json().get("outbox_id")
+        body_json = sent.json()
+        assert body_json["status"] in ("dry_run", "delivered", "queued")
+        assert body_json.get("outbox_id")
+        assert body_json.get("dispatch") in ("inline", "celery", "deferred_recovery")
 
         funder_msgs = _messages_to("funder@example.org")
         assert len(funder_msgs) == 1
