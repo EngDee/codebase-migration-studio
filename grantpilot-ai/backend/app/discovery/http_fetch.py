@@ -1,4 +1,13 @@
-"""Allowlisted HTTP for discovery — SSRF-hardened, no CAPTCHA/MFA bypass."""
+"""Allowlisted HTTP for discovery — SSRF-hardened, no CAPTCHA/MFA bypass.
+
+Residual limitation (documented):
+  The transport re-resolves DNS at request time and rejects private/reserved
+  answers, but does not pin the TCP connection to the exact IP that was
+  validated (httpx/anyio do not expose a stable cross-platform connect-to-IP
+  with TLS SNI/hostname verification without a custom socket factory).
+  Mitigation: strict allowlist + fail-closed DNS + redirect re-validation.
+  Discovery remains restricted to allowlisted hosts.
+"""
 from __future__ import annotations
 
 import ipaddress
@@ -24,6 +33,7 @@ METADATA_HOSTS = {
     "metadata",
     "169.254.169.254",
     "metadata.azure.com",
+    "metadata.packet.net",
 }
 
 
@@ -46,6 +56,19 @@ def _is_blocked_ip(ip: str) -> bool:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return False
+    if addr.version == 4:
+        # Explicit cloud metadata / link-local ranges
+        if addr in ipaddress.ip_network("169.254.0.0/16"):
+            return True
+        if addr in ipaddress.ip_network("127.0.0.0/8"):
+            return True
+    if addr.version == 6:
+        if addr in ipaddress.ip_network("::1/128"):
+            return True
+        if addr in ipaddress.ip_network("fe80::/10"):
+            return True
+        if addr in ipaddress.ip_network("fc00::/7"):
+            return True
     return bool(
         addr.is_private
         or addr.is_loopback
@@ -80,15 +103,22 @@ def _host_resolves_to_blocked(hostname: str) -> bool:
         return True
     if any(host.endswith(suf) for suf in BLOCKED_HOST_SUFFIXES):
         return True
+    # Literal IP host
+    if _is_blocked_ip(host):
+        return True
     ips = resolve_host_ips(host)
     if not ips:
         return True  # fail closed on DNS failure
+    # Any private/link-local answer → block (mixed public/private answers)
     return any(_is_blocked_ip(ip) for ip in ips)
 
 
 def validate_public_https_url(url: str, *, check_dns: bool = True) -> str | None:
     """Return error code if URL is unsafe; None if OK."""
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except Exception:  # noqa: BLE001
+        return "malformed_url"
     if parsed.scheme not in ("https",):
         return "scheme_not_https"
     host = (parsed.hostname or "").lower()
@@ -104,7 +134,10 @@ def validate_public_https_url(url: str, *, check_dns: bool = True) -> str | None
 
 
 class _SSRFProtectedTransport(httpx.AsyncHTTPTransport):
-    """Re-validate destination IP at connection time (mitigate DNS rebinding)."""
+    """Re-validate destination at connection/request time (mitigate DNS rebinding).
+
+    Does not pin TCP to a pre-resolved IP (see module docstring). Fail closed.
+    """
 
     def __init__(self, *, skip_dns_check: bool = False, **kwargs):
         super().__init__(**kwargs)
