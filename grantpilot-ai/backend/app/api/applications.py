@@ -12,12 +12,13 @@ from app.agents.proposal import draft_proposal
 from app.agents.quality import review_draft
 from app.agents.schemas import DocumentSnapshot, OpportunitySnapshot, ProfileSnapshot
 from app.deps import CurrentContext, DbSession, write_audit
-from app.discovery.registry import ACTIONABLE_RECORD_TYPES, is_actionable_record
 from app.models import Application, Document, FundingOpportunity, StartupProfile, User
 from app.services.notifications import (
     notify_founder_approval_decided,
     notify_founder_approval_requested,
 )
+from app.services.opportunity_gate import assert_opportunity_usable, evaluate_opportunity
+from app.services.outbox import build_final_funder_message
 from app.services.safety import assert_not_automated_portal_action
 from app.workflow import (
     advance_application,
@@ -50,7 +51,6 @@ class ApplicationOut(BaseModel):
 
 class ApprovalRequestIn(BaseModel):
     action: str = "external_submit"
-    # Optional message binding for send_funder_email at request time
     to_email: str | None = None
     subject: str | None = None
     body: str | None = None
@@ -66,29 +66,11 @@ class ExternalSubmitIn(BaseModel):
     note: str | None = None
 
 
-def _assert_actionable_opportunity(opp: FundingOpportunity) -> None:
-    """Unverified and non-actionable records cannot start applications."""
-    rt = (getattr(opp, "record_type", None) or "other").lower()
-    vs = (opp.verification_status or "").lower()
-    if vs == "sample":
-        # Sample fixtures allowed in test/dev demos only
-        return
-    if vs != "verified":
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Opportunity is not verified (status={vs}). "
-                "Unverified records cannot be used for actionable applications."
-            ),
-        )
-    if rt not in ACTIONABLE_RECORD_TYPES:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Opportunity record_type={rt} is not actionable. "
-                "Project portfolio and similar records cannot be treated as open funding calls."
-            ),
-        )
+def _gate_or_400(opp: FundingOpportunity, *, for_external_action: bool = False) -> None:
+    try:
+        assert_opportunity_usable(opp, for_external_action=for_external_action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("", response_model=list[ApplicationOut])
@@ -104,7 +86,7 @@ async def create_application(body: CreateApplicationIn, ctx: CurrentContext, db:
     opp = await db.get(FundingOpportunity, body.opportunity_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
-    _assert_actionable_opportunity(opp)
+    _gate_or_400(opp)
     app = await create_or_get_application(
         db,
         organisation_id=ctx["organisation_id"],
@@ -134,6 +116,7 @@ async def run_eligibility_step(application_id: str, ctx: CurrentContext, db: DbS
     opp = await db.get(FundingOpportunity, app.opportunity_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity missing")
+    _gate_or_400(opp)
 
     result = assess_eligibility_from_models(prof, opp)
     app.eligibility_json = result.model_dump_json()
@@ -157,6 +140,7 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
     opp = await db.get(FundingOpportunity, app.opportunity_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity missing")
+    _gate_or_400(opp)
     docs = await db.execute(select(Document).where(Document.organisation_id == ctx["organisation_id"]))
     doc_snaps = [DocumentSnapshot(filename=d.filename, category=d.category) for d in docs.scalars().all()]
 
@@ -209,6 +193,13 @@ async def request_approval(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     app = await get_org_application(db, application_id, ctx["organisation_id"])
+    opp = await db.get(FundingOpportunity, app.opportunity_id)
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity missing")
+    # External actions never allow sample records
+    for_ext = body.action in ("send_funder_email", "external_submit")
+    _gate_or_400(opp, for_external_action=for_ext)
+
     if app.quality_json:
         quality = json.loads(app.quality_json)
         if quality.get("approved_for_pending") is False:
@@ -227,17 +218,25 @@ async def request_approval(
                 status_code=400,
                 detail="send_funder_email requires to_email, subject, and body at approval-request time",
             )
-        from app.services.notifications import communication_content_digest
+        if "submitted on your behalf" in (body.subject or "").lower():
+            raise HTTPException(status_code=400, detail="Subject must not claim automated submission")
 
-        message_preview = {
-            "to_email": body.to_email,
-            "reply_to": body.reply_to,
-            "subject": body.subject,
-            "body": body.body,
-        }
-        content_digest = communication_content_digest(
-            [body.to_email], body.subject, body.body
+        final = build_final_funder_message(
+            to_email=body.to_email,
+            subject=body.subject,
+            user_body=body.body,
+            reply_to=body.reply_to,
+            opportunity_title=opp.title if opp else None,
         )
+        message_preview = {
+            "to_email": final["to_email"],
+            "reply_to": final["reply_to"],
+            "subject": final["subject"],
+            "body": final["body"],
+            "user_body": final["user_body"],
+            "footer": final["footer"],
+        }
+        content_digest = final["content_digest"]
 
     token = await issue_approval_token(
         db,
@@ -255,6 +254,7 @@ async def request_approval(
         action=token.action,
         token_hint=token.token,
         expires_at=token.expires_at.isoformat() if token.expires_at else None,
+        message_preview=message_preview,
     )
     await write_audit(
         db,
@@ -322,13 +322,18 @@ async def external_submit(
     db: DbSession,
 ):
     """Record human-led submit only after approved token consumed — no portal automation."""
+    app = await get_org_application(db, application_id, ctx["organisation_id"])
+    opp = await db.get(FundingOpportunity, app.opportunity_id)
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity missing")
+    _gate_or_400(opp, for_external_action=True)
+
     token = await consume_approval_for_external_action(
         db,
         application_id=application_id,
         organisation_id=ctx["organisation_id"],
         action="external_submit",
     )
-    app = await get_org_application(db, application_id, ctx["organisation_id"])
     await advance_application(db, app, "submitted")
     await write_audit(
         db,

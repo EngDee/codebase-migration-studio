@@ -1,7 +1,6 @@
-"""Funder follow-up email — requires approved send_funder_email token."""
+"""Funder follow-up email — requires approved send_funder_email token + outbox."""
 from __future__ import annotations
 
-import os
 import re
 
 from fastapi import APIRouter, HTTPException
@@ -9,8 +8,8 @@ from pydantic import BaseModel, EmailStr, Field
 
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import FundingOpportunity
-from app.services.email import send_email
-from app.services.notifications import build_follow_up_payload, communication_content_digest
+from app.services.opportunity_gate import assert_opportunity_usable
+from app.services.outbox import build_final_funder_message, enqueue_email, process_outbox_row
 from app.workflow import consume_approval_for_external_action, get_org_application
 
 router = APIRouter(prefix="/api/v1/communications", tags=["communications"])
@@ -29,31 +28,30 @@ class FollowUpEmailIn(BaseModel):
 
 @router.post("/follow-up")
 async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSession):
-    """Send follow-up only after founder-approved token for send_funder_email."""
+    """Send follow-up only after founder-approved token; digest binds full final message."""
     if not _EMAIL_RE.match(str(body.to_email)):
         raise HTTPException(status_code=400, detail="Invalid recipient email")
 
     app = await get_org_application(db, body.application_id, ctx["organisation_id"])
     opp = await db.get(FundingOpportunity, app.opportunity_id)
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity missing")
+    try:
+        assert_opportunity_usable(opp, for_external_action=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    subject = body.subject.strip()
-    if "submitted on your behalf" in subject.lower():
+    if "submitted on your behalf" in body.subject.lower():
         raise HTTPException(status_code=400, detail="Subject must not claim automated submission")
 
-    user_body = body.body.strip()
-    to_addresses = [str(body.to_email)]
-    # Digest covers founder-approved user content (not system footer)
-    content_digest = communication_content_digest(to_addresses, subject, user_body)
-
-    footer = (
-        "\n\n---\nSent via GrantPilot with explicit founder approval. "
-        "This message does not bypass funder portal requirements."
+    final = build_final_funder_message(
+        to_email=str(body.to_email),
+        subject=body.subject,
+        user_body=body.body,
+        reply_to=str(body.reply_to) if body.reply_to else None,
+        opportunity_title=opp.title if opp else None,
     )
-    if opp:
-        footer += f"\nOpportunity reference: {opp.title}"
-
-    body_text = user_body + footer
-    reply_to = str(body.reply_to) if body.reply_to else None
+    content_digest = final["content_digest"]
 
     token = await consume_approval_for_external_action(
         db,
@@ -63,63 +61,44 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         content_digest=content_digest,
     )
 
-    queued = False
-    queue_id = None
-    if body.use_queue and os.getenv("GRANTPILOT_REDIS_URL"):
-        try:
-            from app.workers import send_communication
+    idem = f"funder-email:{token.id}:{content_digest[:24]}"
+    outbox = await enqueue_email(
+        db,
+        organisation_id=ctx["organisation_id"],
+        application_id=app.id,
+        approval_token_id=token.id,
+        to_addresses=final["to_addresses"],
+        subject=final["subject"],
+        body=final["body"],
+        reply_to=final["reply_to"],
+        content_digest=content_digest,
+        idempotency_key=idem,
+    )
+    # Process immediately (still durable: concurrent workers use claim)
+    send_result = await process_outbox_row(db, outbox.id)
 
-            payload = build_follow_up_payload(
-                to_addresses=to_addresses,
-                subject=subject,
-                body=body_text,
-                reply_to=reply_to,
-                approval_token_id=token.id,
-                application_id=app.id,
-                organisation_id=ctx["organisation_id"],
-            )
-            async_result = send_communication.delay(payload)
-            queued = True
-            queue_id = str(async_result.id)
-            result_status = "queued"
-            message_id = None
-            dry_run = None
-        except Exception:
-            queued = False
-
-    if not queued:
-        try:
-            result = send_email(
-                to_addresses=to_addresses,
-                subject=subject,
-                body_text=body_text,
-                reply_to=reply_to,
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=502, detail=f"Email send failed: {exc}") from exc
-        result_status = "sent" if not result.dry_run else "dry_run"
-        message_id = result.message_id
-        dry_run = result.dry_run
+    result_status = send_result.get("status") or "unknown"
+    message_id = send_result.get("message_id")
 
     await write_audit(
         db,
         "communication.follow_up",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"to={body.to_email};status={result_status};token={token.id};digest={content_digest[:16]};queue={queue_id or ''}",
+        f"to={body.to_email};status={result_status};token={token.id};outbox={outbox.id};digest={content_digest[:16]}",
     )
     await db.commit()
 
     return {
         "status": result_status,
         "message_id": message_id,
-        "queued": queued,
-        "queue_id": queue_id,
-        "to": to_addresses,
-        "subject": subject,
+        "outbox_id": outbox.id,
+        "outbox_status": outbox.status,
+        "to": final["to_addresses"],
+        "subject": final["subject"],
         "approval_token_id": token.id,
         "approval_token_status": "consumed",
         "content_digest": content_digest,
         "application_id": app.id,
-        "dry_run": dry_run,
+        "dry_run": send_result.get("dry_run"),
     }
