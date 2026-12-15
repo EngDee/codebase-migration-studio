@@ -11,25 +11,26 @@ Evidence levels used below: **implemented** · **unit-tested** · **integration-
 | R5 | CI: `ModuleNotFoundError: app` | High | Mitigated — `pythonpath` / `PYTHONPATH` | CI |
 | R6 | CI frontend: missing package-lock for npm cache | High | Mitigated | CI |
 | R7 | Historical root `.env` may have been exposed | Critical | **Owner action** — rotate credentials | n/a |
-| R8 | PostgreSQL/RLS coverage incomplete | High | Partial — CI postgres-rls job; `email_outbox` RLS added | PostgreSQL-tested |
+| R8 | PostgreSQL/RLS coverage incomplete | High | Partial — CI postgres-rls; `email_outbox` RLS + worker policy migration | PostgreSQL-tested |
 | R9 | Billing has no subscription entitlements yet | High | Open — Phase 7 | — |
-| R10 | Live discovery not production-proven | Medium | Partial — allowlisted adapters + fixtures; not a live-tested funding intelligence system | fixture + limited live attempts |
+| R10 | Live discovery not production-proven | Medium | Partial — allowlisted adapters + fixtures | fixture + limited live attempts |
 | R11 | AI proposal path is deterministic, not LLM-backed | Medium | Open | unit |
 | R12 | Document malware scanning not integrated | Medium | Open | — |
 | R13 | In-process rate limits not multi-replica safe | Low | Open | — |
 | R14 | Download links do not attach Bearer token | Medium | Open | — |
-| R15 | Agent endpoints could bypass opportunity gate | High | Mitigated — gate on `/agents/eligibility` and `/agents/proposal` | unit/integration |
-| R16 | Funder email crash window (send before commit) | High | Mitigated — consume+enqueue commit before process | unit/integration |
+| R15 | Agent endpoints could bypass opportunity gate | High | Mitigated — gate on agents eligibility/proposal | unit/integration |
+| R16 | Funder email stranded after commit | High | Mitigated — Celery dispatch after commit + recover_outbox beat | unit/integration |
 | R17 | Outbox ID alone could send email | High | Mitigated — worker verifies token/org/app/digest | unit |
-| R18 | SMTP residual duplicate delivery | Medium | **Accepted residual** — no provider-side idempotency for plain SMTP; dry-run only in CI; do not claim exactly-once | documented |
-| R19 | SSRF: DNS rebind between validate and connect | Medium | Partial — request-time re-check + allowlist; **no TCP pin to validated IP** | unit + residual documented |
+| R18 | SMTP residual duplicate delivery | Medium | **Accepted residual** — provider may accept retries; not exactly-once | documented |
+| R19 | SSRF: DNS rebind between validate and connect | Medium | Partial — request-time re-check + allowlist; no TCP pin | unit + residual documented |
+| R20 | Wrong org context on worker | High | Mitigated — payload org must match row or permanent fail | unit |
 
 ## Residual limitations (explicit)
 
-1. **SMTP exactly-once**: Not claimed. Outbox + atomic claim reduce duplicates; provider may still accept retries.
-2. **SSRF DNS pinning**: Transport re-validates DNS at request time but does not bind the TCP connection to the pre-validated IP while preserving TLS hostname verification. Discovery stays on the allowlist; fail closed on private answers.
-3. **Live funding intelligence**: Fixture-based discovery and parser tests are **not** production-proven live funding intelligence.
-4. **Worker RLS**: Application role is tenant-scoped. Workers must set `app.current_org_id` per row or use a dedicated least-privilege service role — not weaken FORCE RLS.
+1. **SMTP exactly-once**: Not claimed. Atomic claim + recovery reduce duplicates; if SMTP accepts and DB commit fails, stale reclaim may resend.
+2. **SSRF DNS pinning**: No TCP pin to validated IP; allowlist remains mandatory.
+3. **Live funding intelligence**: Fixtures ≠ production-proven live system.
+4. **Worker RLS**: App role is tenant-scoped. Optional `grantpilot_worker` role gets a narrow outbox policy (still no superuser / no BYPASSRLS). Application authorization remains mandatory.
 
 ## Owner actions required
 
@@ -38,3 +39,4 @@ Evidence levels used below: **implemented** · **unit-tested** · **integration-
 3. Bootstrap platform admins via `users.is_platform_admin` or `GRANTPILOT_PLATFORM_ADMIN_EMAILS`.
 4. Keep PR #4 **draft** until CI is green and security review is signed off.
 5. Keep live SMTP and automated portal submission **disabled**.
+6. Create `grantpilot_worker` role in Postgres before relying on worker policy grants.
