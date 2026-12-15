@@ -1,6 +1,4 @@
 """Production startup gate + SSRF allowlist validation."""
-import os
-
 from app.discovery.http_fetch import validate_public_https_url
 from app.main import _should_create_schema_on_startup
 
@@ -26,11 +24,15 @@ def test_ssrf_blocks_metadata_and_loopback():
     assert validate_public_https_url("https://localhost/") is not None
 
 
-def test_ssrf_hostname_not_treated_as_private_ip():
-    """Regression: non-IP hostnames must not return private_ip_blocked."""
-    # Without DNS, a normal hostname is acceptable (mock transport path).
+def test_ssrf_hostname_not_private_ip_when_dns_skipped():
     assert validate_public_https_url("https://api.grants.gov/v1/api/search2", check_dns=False) is None
     assert validate_public_https_url("https://www.afdb.org/en", check_dns=False) is None
-    # Literal private IPs remain blocked regardless of check_dns.
-    assert validate_public_https_url("https://10.0.0.5/", check_dns=False) == "private_ip_blocked"
+
+
+def test_ssrf_private_literals_still_blocked():
+    assert validate_public_https_url("https://10.0.0.1/", check_dns=False) == "private_ip_blocked"
     assert validate_public_https_url("https://192.168.1.1/", check_dns=False) == "private_ip_blocked"
+    assert validate_public_https_url("https://172.16.0.1/", check_dns=False) == "private_ip_blocked"
+    assert validate_public_https_url("https://[::1]/", check_dns=False) is not None
+    assert validate_public_https_url("https://[fc00::1]/", check_dns=False) is not None
+    assert validate_public_https_url("https://[fe80::1]/", check_dns=False) is not None

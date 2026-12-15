@@ -23,6 +23,7 @@ jobs:
         working-directory: grantpilot-ai/backend
     env:
       GRANTPILOT_ENV: test
+      GRANTPILOT_DEMO_MODE: "true"
       GRANTPILOT_RATE_LIMIT: "0"
       GRANTPILOT_BILLING_DRY_RUN: "true"
       GRANTPILOT_SMTP_DRY_RUN: "true"
