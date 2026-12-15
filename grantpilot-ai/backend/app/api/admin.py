@@ -5,11 +5,13 @@ import json
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.billing.health import payment_methods_health
 from app.config import get_settings
 from app.deps import CurrentContext, DbSession, write_audit
-from app.models import User
+from app.models import ScanRun, User
+from app.services.outbox import outbox_operational_stats
 from app.services.settings_store import (
     SETTING_CATALOG,
     get_discovery_allowlist,
@@ -27,7 +29,6 @@ async def require_platform_admin(ctx: dict, db) -> User:
         raise HTTPException(status_code=401, detail="User not found")
     if user.is_platform_admin:
         return user
-    # Optional bootstrap list (ops bootstrap only)
     emails = {
         e.strip().lower()
         for e in (get_settings().GRANTPILOT_PLATFORM_ADMIN_EMAILS or "").split(",")
@@ -90,7 +91,7 @@ async def put_settings(body: SettingsBulkIn, ctx: CurrentContext, db: DbSession)
     await write_audit(
         db,
         "admin.settings.update",
-        None,  # platform-level, not tenant-scoped
+        None,
         ctx["user_id"],
         ",".join(updated),
     )
@@ -120,3 +121,46 @@ async def put_allowlist(body: AllowlistIn, ctx: CurrentContext, db: DbSession):
     await write_audit(db, "admin.allowlist.update", None, ctx["user_id"], str(len(body.sources)))
     await db.commit()
     return {"status": "ok", "sources": body.sources}
+
+
+@router.get("/ops/status")
+async def ops_status(ctx: CurrentContext, db: DbSession):
+    """Operational visibility — counts and timestamps only.
+
+    Never returns email bodies, credentials, approval tokens, or digests.
+    """
+    await require_platform_admin(ctx, db)
+    outbox = await outbox_operational_stats(db)
+
+    last_scan = (
+        await db.execute(select(ScanRun).order_by(ScanRun.started_at.desc()).limit(1))
+    ).scalar_one_or_none()
+
+    from app.workers import last_worker_activity
+
+    scan_payload = None
+    if last_scan:
+        scan_payload = {
+            "id": last_scan.id,
+            "mode": last_scan.mode,
+            "status": last_scan.status,
+            "region": last_scan.region,
+            "started_at": last_scan.started_at.isoformat() if last_scan.started_at else None,
+                       "finished_at": last_scan.finished_at.isoformat() if last_scan.finished_at else None,
+            "sources_scanned": last_scan.sources_scanned,
+            "sources_ok": last_scan.sources_ok,
+            "sources_failed": last_scan.sources_failed,
+            "opportunities_created": last_scan.opportunities_created,
+            "opportunities_updated": last_scan.opportunities_updated,
+        }
+
+    return {
+        "outbox": outbox,
+        "last_worker_activity": last_worker_activity(),
+        "last_discovery_scan": scan_payload,
+        "smtp_dry_run": get_settings().GRANTPILOT_SMTP_DRY_RUN,
+        "notes": (
+            "Bodies, credentials, and approval secrets are intentionally omitted. "
+            "Plain SMTP is not exactly-once; residual duplicates possible after provider accept."
+        ),
+    }
