@@ -15,14 +15,18 @@ async def prepare_db():
         db.add(
             FundingOpportunity(
                 id="opp-approve-1",
-                title="[SAMPLE] Approval Test Grant",
-                funder="Fixture",
+                title="Verified Approval Test Grant",
+                funder="Test Agency",
                 opportunity_type="grant",
+                record_type="open_call",
                 summary=(
-                    "This fixture supports climate projects in Kenya for early stage teams. "
+                    "This opportunity supports climate projects in Kenya for early stage teams. "
                     "Extra text ensures eligibility source depth for tests."
                 ),
-                verification_status="sample",
+                verification_status="verified",
+                countries="KE",
+                sectors="Climate",
+                source_url="https://www.undp.org/kenya/example-call",
             )
         )
         await db.commit()
@@ -110,7 +114,6 @@ async def test_full_approval_flow_allows_submit():
         approval_token = req.json()["token"]
         assert req.json()["application_status"] == "pending_approval"
 
-        # Still blocked before decide
         mid = await client.post(
             f"/api/v1/applications/{app_id}/external-submit",
             headers=headers,
@@ -134,7 +137,6 @@ async def test_full_approval_flow_allows_submit():
         assert submitted.status_code == 200, submitted.text
         assert submitted.json()["status"] == "submitted"
 
-        # Token consumed — second submit blocked
         again = await client.post(
             f"/api/v1/applications/{app_id}/external-submit",
             headers=headers,

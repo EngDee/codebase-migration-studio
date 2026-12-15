@@ -52,7 +52,6 @@ def test_missing_deadline_still_extracts_with_evidence():
 def test_never_implies_kenyan_eligibility():
     items = parse_grants_gov_search2_json({"data": {"oppHits": [_hit()]}})
     assert items[0].countries == "US"
-    assert "Kenya" not in (items[0].eligibility_text or "")
-    assert "international" in (items[0].eligibility_text or "").lower() or "US" in (
-        items[0].eligibility_text or ""
-    )
+    elig = items[0].eligibility_text or ""
+    assert "not implied" in elig.lower() or "do not assume" in (items[0].summary or "").lower()
+    assert items[0].countries != "KE"

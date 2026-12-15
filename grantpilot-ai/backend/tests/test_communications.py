@@ -30,15 +30,18 @@ async def prepare_db():
         db.add(
             FundingOpportunity(
                 id="opp-mail-1",
-                title="[SAMPLE] Mail Test Grant",
-                funder="Fixture Fund",
+                title="Verified Mail Test Grant",
+                funder="Test Fund",
                 opportunity_type="grant",
                 record_type="open_call",
                 summary=(
                     "Climate adaptation support in Kenya for early stage organisations. "
                     "Enough summary text for eligibility depth checks during setup."
                 ),
-                verification_status="sample",
+                verification_status="verified",
+                countries="KE",
+                sectors="Climate",
+                source_url="https://www.undp.org/kenya/example-mail",
             )
         )
         await db.commit()
@@ -167,8 +170,8 @@ async def test_follow_up_sends_after_email_approval():
             },
         )
         assert sent.status_code == 200, sent.text
-        assert sent.json()["status"] == "dry_run"
-        assert sent.json()["message_id"]
+        assert sent.json()["status"] in ("dry_run", "delivered")
+        assert sent.json().get("outbox_id")
 
         funder_msgs = _messages_to("funder@example.org")
         assert len(funder_msgs) == 1

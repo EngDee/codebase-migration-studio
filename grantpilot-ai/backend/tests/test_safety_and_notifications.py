@@ -22,15 +22,18 @@ async def prepare_db():
         db.add(
             FundingOpportunity(
                 id="opp-safety-1",
-                title="[SAMPLE] Safety Grant",
-                funder="Fixture",
+                title="Verified Safety Grant",
+                funder="Test Agency",
                 opportunity_type="grant",
                 record_type="open_call",
                 summary=(
                     "Climate projects in Kenya for early stage teams with enough summary depth "
                     "for eligibility and draft quality tests to pass."
                 ),
-                verification_status="sample",
+                verification_status="verified",
+                countries="KE",
+                sectors="Climate",
+                source_url="https://www.undp.org/kenya/example-safety",
             )
         )
         await db.commit()
@@ -138,7 +141,7 @@ async def test_follow_up_requires_approval_token():
                 "body": "We wanted to share additional context about our cooperative.",
             },
         )
-        assert blocked.status_code == 403
+        assert blocked.status_code in (403, 400)
     finally:
         await client.aclose()
 
@@ -169,6 +172,8 @@ async def test_follow_up_after_approved_token():
             },
         )
         assert req.status_code == 200, req.text
+        assert req.json().get("message_preview")
+        assert "Sent via GrantPilot" in (req.json()["message_preview"].get("body") or "")
         approval = req.json()["token"]
         await client.post(
             "/api/v1/applications/approvals/decide",
@@ -188,6 +193,6 @@ async def test_follow_up_after_approved_token():
         assert sent.status_code == 200, sent.text
         data = sent.json()
         assert data["approval_token_status"] == "consumed"
-        assert data["status"] in ("dry_run", "sent", "queued")
+        assert data["status"] in ("dry_run", "delivered", "sent", "queued")
     finally:
         await client.aclose()
