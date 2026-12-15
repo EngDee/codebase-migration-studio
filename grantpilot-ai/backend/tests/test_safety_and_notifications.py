@@ -1,4 +1,6 @@
 """Safety invariants + founder notification + worker gates."""
+import os
+
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -12,6 +14,8 @@ from app.services.safety import (
     scheduled_discovery_must_use_fixtures,
 )
 from app.workers import forbidden_portal_submit, send_communication
+
+os.environ.setdefault("GRANTPILOT_ENV", "test")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -194,5 +198,6 @@ async def test_follow_up_after_approved_token():
         data = sent.json()
         assert data["approval_token_status"] == "consumed"
         assert data["status"] in ("dry_run", "delivered", "sent", "queued")
+        assert data.get("outbox_id")
     finally:
         await client.aclose()
