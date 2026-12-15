@@ -1,18 +1,23 @@
-# GrantPilot implementation status (feature/grantpilot-ai-portal)
+# Slice status — GrantPilot AI
 
-| Slice | Status | Notes |
-|-------|--------|-------|
-| 1 Inspect / security | done | Isolated branch; no CCAK integration |
-| 2 Compose + Alembic + RLS + seed | done | Docker stack + sample data |
-| 3 API routers + GUC | done | Modular routers |
-| 4 MinIO/S3 storage | done | Local FS for tests |
-| 5 Frontend wiring | done | Auth, profile, opps, docs |
-| 6 Grant Hunter | done | Fixtures only in CI |
-| 7 Agents | done | Deterministic structured I/O |
-| 8 Approvals | done | External actions gated |
-| 9 Email follow-up | done | Token-gated SMTP/dry-run |
-| 10 Billing | done | Stripe/Daraja/Pesapal + health |
-| 11 Admin CMS | done | Encrypted settings + UI |
-| 12 Hardening | done | Rate limits, runbooks, CI |
+Last reliability sprint: **Reliability and Tenant Safety** (agent gate, outbox durability, email_outbox RLS, SSRF documentation).
 
-**PR policy:** draft PR for review only — never auto-merge to `main`.
+| Area | Implemented | Unit | Integration | PostgreSQL | Live network | Staging | Production |
+|------|:-----------:|:----:|:-----------:|:----------:|:------------:|:-------:|:----------:|
+| Opportunity gate (list/detail/match/app) | yes | yes | yes | — | — | no | no |
+| Opportunity gate (agents eligibility/proposal) | yes | yes | yes | — | — | no | no |
+| Approval tokens + digest binding | yes | yes | yes | — | — | no | no |
+| Transactional email outbox | yes | yes | yes | partial | — | no | no |
+| Commit-before-send for funder email | yes | yes | yes | — | — | no | no |
+| Outbox auth (no ID-only bypass) | yes | yes | — | — | — | no | no |
+| email_outbox RLS | yes | — | — | yes (CI job) | — | no | no |
+| SSRF allowlist + DNS re-check | yes | yes | — | — | limited | no | no |
+| SSRF TCP IP pinning | **no** | — | — | — | — | no | no |
+| Live SMTP funder send | **disabled** | dry-run | dry-run | — | no | no | no |
+| Automated portal POST/PUT | **forbidden** | yes | yes | — | no | no | no |
+| Fixture discovery | yes | yes | yes | — | n/a | no | no |
+| Live discovery (allowlisted) | partial | mock | — | — | limited | no | no |
+
+**Do not** describe fixture discovery as a live-tested funding intelligence system.
+
+**Do not** declare production readiness solely because automated tests pass.
