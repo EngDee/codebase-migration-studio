@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import EmailOutbox
+from app.models import Application, ApprovalToken, EmailOutbox
 from app.services.email import send_email
 from app.services.notifications import communication_content_digest, funder_email_footer
 
@@ -107,8 +107,50 @@ async def claim_outbox_row(db: AsyncSession, outbox_id: str) -> EmailOutbox | No
     return await db.get(EmailOutbox, outbox_id)
 
 
+async def _verify_outbox_authorization(db: AsyncSession, row: EmailOutbox) -> str | None:
+    """Independent checks: outbox ID alone cannot bypass approval validation.
+
+    Returns error detail string or None if authorized.
+    """
+    if not row.approval_token_id:
+        return "missing_approval_token_id"
+    if not row.organisation_id:
+        return "missing_organisation_id"
+    if not row.application_id:
+        return "missing_application_id"
+
+    token = await db.get(ApprovalToken, row.approval_token_id)
+    if not token:
+        return "approval_token_not_found"
+    if token.organisation_id != row.organisation_id:
+        return "token_organisation_mismatch"
+    if token.application_id != row.application_id:
+        return "token_application_mismatch"
+    if token.action != "send_funder_email":
+        return f"token_action_invalid:{token.action}"
+    # Token must have been consumed by the API (approval path) before enqueue
+    if token.status not in ("consumed", "delivered"):
+        return f"token_status_not_usable:{token.status}"
+
+    if getattr(token, "content_digest", None):
+        if token.content_digest != row.content_digest:
+            return "token_content_digest_mismatch"
+
+    app_row = await db.get(Application, row.application_id)
+    if not app_row or app_row.organisation_id != row.organisation_id:
+        return "application_not_found_for_org"
+    if app_row.status not in ("approved", "submitted"):
+        return f"application_status_not_eligible:{app_row.status}"
+
+    return None
+
+
 async def process_outbox_row(db: AsyncSession, outbox_id: str) -> dict[str, Any]:
-    """Send one outbox row; delivered only after provider accepts."""
+    """Send one outbox row; delivered only after provider accepts.
+
+    Worker must independently verify persisted outbox, org, application,
+    approval token, action, token state, and content digest.
+    """
     row = await claim_outbox_row(db, outbox_id)
     if not row:
         current = await db.get(EmailOutbox, outbox_id)
@@ -119,6 +161,15 @@ async def process_outbox_row(db: AsyncSession, outbox_id: str) -> dict[str, Any]
                 "message_id": current.message_id,
             }
         return {"status": "not_claimable", "outbox_id": outbox_id}
+
+    auth_err = await _verify_outbox_authorization(db, row)
+    if auth_err:
+        row.status = OUTBOX_PERMANENT
+        row.last_error = f"authorization_failed:{auth_err}"
+        row.attempts = (row.attempts or 0) + 1
+        row.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+        return {"status": OUTBOX_PERMANENT, "detail": auth_err, "outbox_id": outbox_id}
 
     to_addresses = json.loads(row.to_addresses_json or "[]")
     expected = communication_content_digest(
