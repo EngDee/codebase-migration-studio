@@ -30,22 +30,56 @@ See `grantpilot-ai/docker-compose.yml`:
 ```bash
 cd grantpilot-ai
 docker compose up --build
-# migrations (includes email_outbox + RLS)
 docker compose exec api alembic upgrade head
 docker compose exec api python -m app.seed
 ```
 
-## Funder email outbox
+## Funder email outbox (dispatch architecture)
+
+```
+API request
+  → build final message + digest
+  → consume approval token + INSERT email_outbox (same txn)
+  → COMMIT
+  → Celery send_communication({outbox_id, organisation_id})
+       OR deferred if broker down
+Celery beat recover_outbox (every ~60s)
+  → reclaim stale processing → retryable_failed
+  → list pending/retryable → claim → authorise → send
+```
 
 1. Build immutable final message + content digest at approval request.
 2. On send: consume approval token + insert `email_outbox` in one transaction; **commit**.
-3. Worker claims `pending` / `retryable_failed` only; verifies org, application, token, action, digest.
-4. Send stored body only after claim; mark `delivered` only after provider acceptance (dry-run in CI).
-5. Residual SMTP duplicate risk is documented; do not claim exactly-once delivery.
+3. **After commit**, dispatch Celery with `outbox_id` + `organisation_id` (from DB at enqueue).
+4. Worker sets `app.current_org_id` from payload, re-validates against row, claims, verifies token/app/digest, then sends.
+5. Mark `delivered` only after provider acceptance (dry-run in CI).
+6. Periodic recovery prevents stranded pending rows after API crash / lost dispatch.
+7. Residual SMTP duplicate risk remains if provider accepted and DB update failed; do **not** claim exactly-once.
 
-## RLS
+### Worker database access (selected design)
 
-Application DB role must not own tables and must not bypass RLS. Set `app.current_org_id` per request. Tenant tables include `email_outbox`. Workers: set org GUC per row or use an explicit least-privilege service role.
+**Option B + narrow worker role:**
+
+- API role (`grantpilot_app`): FORCE RLS + `tenant_isolation` on `organisation_id = app.current_org_id`.
+- Optional worker role (`grantpilot_worker`): NOSUPERUSER, NOBYPASSRLS; policy `worker_outbox_dispatch` allows outbox recovery SELECT/UPDATE without arbitrary tenant GUC (migration `20261215_0013`). Application still enforces approval + org match.
+- Payload `organisation_id` is treated as a hint; mismatch → permanently_failed.
+- Never use superuser for workers. Never disable FORCE RLS.
+
+Ops: create role before/after migration as needed:
+
+```sql
+CREATE ROLE grantpilot_worker LOGIN PASSWORD '...' NOSUPERUSER NOBYPASSRLS;
+-- then alembic upgrade head (applies worker policy if role exists)
+```
+
+## Operational visibility
+
+`GET /api/v1/admin/ops/status` (platform admin only):
+
+- Outbox counts by status, oldest pending, last delivered
+- Last in-process worker activity stamps
+- Last discovery scan summary
+- Never returns email bodies, credentials, or approval secrets
 
 ## Reverse proxy notes
 
@@ -64,6 +98,8 @@ Relevant flags:
 
 - `GRANTPILOT_DEMO_MODE` — default false; samples never for external/funder actions
 - `GRANTPILOT_DISCOVERY_LIVE` — default false; scheduled discovery uses fixtures
+- `GRANTPILOT_OUTBOX_STALE_SECONDS` — default 300
+- `GRANTPILOT_OUTBOX_RECOVERY_INTERVAL_SECONDS` — default 60
 - SMTP credentials unset / dry-run for funder path
 
 ## Backups
