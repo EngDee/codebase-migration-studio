@@ -146,7 +146,7 @@ async def ops_status(ctx: CurrentContext, db: DbSession):
             "status": last_scan.status,
             "region": last_scan.region,
             "started_at": last_scan.started_at.isoformat() if last_scan.started_at else None,
-                       "finished_at": last_scan.finished_at.isoformat() if last_scan.finished_at else None,
+            "finished_at": last_scan.finished_at.isoformat() if last_scan.finished_at else None,
             "sources_scanned": last_scan.sources_scanned,
             "sources_ok": last_scan.sources_ok,
             "sources_failed": last_scan.sources_failed,
