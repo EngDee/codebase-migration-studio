@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import os
 from datetime import datetime, timezone
 
@@ -64,12 +65,18 @@ celery_app.conf.update(
     enable_utc=True,
 )
 
-# In-process activity stamp for ops endpoint (best-effort; multi-replica uses DB later)
 _LAST_WORKER_ACTIVITY: dict[str, str] = {}
 
 
 def _run_async(coro):
-    return asyncio.run(coro)
+    """Run coroutine from sync Celery tasks; safe when pytest-asyncio already has a loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    # Nested event loop (API/test path calling worker helpers): isolate in a thread
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 def _stamp_activity(kind: str) -> None:
