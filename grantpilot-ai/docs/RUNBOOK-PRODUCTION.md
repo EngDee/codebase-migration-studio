@@ -5,6 +5,16 @@
 - Separate Postgres, Redis, MinIO, secrets — **never** CCAK credentials or DB.
 - Feature branch / dedicated deploy only until owner merges.
 - `GRANTPILOT_JWT_SECRET` long random; rotate if ever exposed.
+- **Live SMTP for funder email remains disabled** until explicit owner enablement.
+- **No automated portal POST/PUT** from workers.
+- Schema changes via **Alembic only** in production (`GRANTPILOT_ENV=production` disables `create_all`).
+
+## Evidence discipline
+
+Do not call the system production-proven because unit tests pass. Track evidence as:
+implemented → unit-tested → integration-tested → PostgreSQL-tested → live-network-tested → staging-tested → production-proven.
+
+Fixture discovery is **not** live funding intelligence.
 
 ## Stack (Docker Compose reference)
 
@@ -20,10 +30,22 @@ See `grantpilot-ai/docker-compose.yml`:
 ```bash
 cd grantpilot-ai
 docker compose up --build
-# migrations
+# migrations (includes email_outbox + RLS)
 docker compose exec api alembic upgrade head
 docker compose exec api python -m app.seed
 ```
+
+## Funder email outbox
+
+1. Build immutable final message + content digest at approval request.
+2. On send: consume approval token + insert `email_outbox` in one transaction; **commit**.
+3. Worker claims `pending` / `retryable_failed` only; verifies org, application, token, action, digest.
+4. Send stored body only after claim; mark `delivered` only after provider acceptance (dry-run in CI).
+5. Residual SMTP duplicate risk is documented; do not claim exactly-once delivery.
+
+## RLS
+
+Application DB role must not own tables and must not bypass RLS. Set `app.current_org_id` per request. Tenant tables include `email_outbox`. Workers: set org GUC per row or use an explicit least-privilege service role.
 
 ## Reverse proxy notes
 
@@ -37,6 +59,12 @@ docker compose exec api python -m app.seed
 ## Env
 
 Copy `backend/.env.example`. Prefer Admin CMS for rotatable provider keys after boot with a bootstrap JWT secret.
+
+Relevant flags:
+
+- `GRANTPILOT_DEMO_MODE` — default false; samples never for external/funder actions
+- `GRANTPILOT_DISCOVERY_LIVE` — default false; scheduled discovery uses fixtures
+- SMTP credentials unset / dry-run for funder path
 
 ## Backups
 
