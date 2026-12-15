@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import FundingOpportunity
 from app.services.opportunity_gate import assert_opportunity_usable
-from app.services.outbox import build_final_funder_message, enqueue_email
+from app.services.outbox import build_final_funder_message, dispatch_outbox_task, enqueue_email
 from app.workflow import consume_approval_for_external_action, get_org_application
 
 router = APIRouter(prefix="/api/v1/communications", tags=["communications"])
@@ -29,13 +29,14 @@ class FollowUpEmailIn(BaseModel):
 
 @router.post("/follow-up")
 async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSession):
-    """Enqueue funder email only after founder-approved token; process after commit.
+    """Enqueue funder email only after founder-approved token; dispatch after commit.
 
     Sequence (crash-safe):
     1. Build immutable final message + digest
     2. Consume approval token + insert outbox in same DB transaction
     3. Commit
-    4. Dispatch worker / process only committed pending rows
+    4. Dispatch Celery (or inline under GRANTPILOT_ENV=test)
+    Recovery beat reclaims pending if step 4 is lost.
     """
     if not _EMAIL_RE.match(str(body.to_email)):
         raise HTTPException(status_code=400, detail="Invalid recipient email")
@@ -90,40 +91,41 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         ctx["user_id"],
         f"to={body.to_email};token={token.id};outbox={outbox.id};digest={content_digest[:16]}",
     )
-    # CRITICAL: commit token consume + outbox insert before any send
+    # CRITICAL: commit token consume + outbox insert before any dispatch/send
     await db.commit()
 
-    # Process only after commit (same process for tests; Celery path uses outbox_id)
-    from app.services.outbox import process_outbox_row
+    dispatch = dispatch_outbox_task(outbox.id, ctx["organisation_id"])
 
-    send_result = await process_outbox_row(db, outbox.id)
-    await db.commit()
-
-    # Refresh status after processing
+    # Reflect status after inline test dispatch; celery path stays pending until worker
     await db.refresh(outbox)
-
-    result_status = send_result.get("status") or "unknown"
-    message_id = send_result.get("message_id")
+    inline = dispatch.get("result") or {}
+    result_status = inline.get("status") or (
+        "queued" if dispatch.get("dispatch") in ("celery", "deferred_recovery") else "unknown"
+    )
+    message_id = inline.get("message_id")
 
     await write_audit(
         db,
         "communication.follow_up",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"to={body.to_email};status={result_status};token={token.id};outbox={outbox.id};digest={content_digest[:16]}",
+        f"to={body.to_email};status={result_status};token={token.id};outbox={outbox.id};"
+        f"dispatch={dispatch.get('dispatch')};digest={content_digest[:16]}",
     )
     await db.commit()
+    await db.refresh(outbox)
 
     return {
         "status": result_status,
         "message_id": message_id,
         "outbox_id": outbox.id,
         "outbox_status": outbox.status,
+        "dispatch": dispatch.get("dispatch"),
         "to": final["to_addresses"],
         "subject": final["subject"],
         "approval_token_id": token.id,
         "approval_token_status": "consumed",
         "content_digest": content_digest,
         "application_id": app.id,
-        "dry_run": send_result.get("dry_run"),
+        "dry_run": inline.get("dry_run"),
     }
