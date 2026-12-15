@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+import os
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select, update
@@ -19,6 +20,9 @@ OUTBOX_RETRYABLE = "retryable_failed"
 OUTBOX_PERMANENT = "permanently_failed"
 
 MAX_ATTEMPTS = 5
+# Rows stuck in processing longer than this are reclaimed as retryable (worker crash).
+STALE_PROCESSING_SECONDS = int(os.getenv("GRANTPILOT_OUTBOX_STALE_SECONDS", "300"))
+RECOVERY_BATCH = int(os.getenv("GRANTPILOT_OUTBOX_RECOVERY_BATCH", "50"))
 
 
 def build_final_funder_message(
@@ -107,11 +111,86 @@ async def claim_outbox_row(db: AsyncSession, outbox_id: str) -> EmailOutbox | No
     return await db.get(EmailOutbox, outbox_id)
 
 
-async def _verify_outbox_authorization(db: AsyncSession, row: EmailOutbox) -> str | None:
-    """Independent checks: outbox ID alone cannot bypass approval validation.
+async def reclaim_stale_processing(db: AsyncSession) -> int:
+    """Reset processing rows older than STALE_PROCESSING_SECONDS to retryable_failed.
 
-    Returns error detail string or None if authorized.
+    Covers worker crash after claim / before final status write.
     """
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=STALE_PROCESSING_SECONDS)
+    upd = await db.execute(
+        update(EmailOutbox)
+        .where(
+            EmailOutbox.status == OUTBOX_PROCESSING,
+            EmailOutbox.updated_at < cutoff,
+        )
+        .values(
+            status=OUTBOX_RETRYABLE,
+            last_error="stale_processing_reclaimed",
+            updated_at=datetime.now(timezone.utc),
+        )
+    )
+    await db.flush()
+    return int(upd.rowcount or 0)
+
+
+async def list_dispatch_candidates(
+    db: AsyncSession, *, limit: int = RECOVERY_BATCH
+) -> list[tuple[str, str]]:
+    """Return (outbox_id, organisation_id) for pending/retryable rows.
+
+    Caller must use a session that can see candidate rows (worker role / SQLite).
+    """
+    result = await db.execute(
+        select(EmailOutbox.id, EmailOutbox.organisation_id)
+        .where(EmailOutbox.status.in_([OUTBOX_PENDING, OUTBOX_RETRYABLE]))
+        .order_by(EmailOutbox.created_at.asc())
+        .limit(limit)
+    )
+    return [(str(r[0]), str(r[1])) for r in result.fetchall()]
+
+
+async def outbox_operational_stats(db: AsyncSession) -> dict[str, Any]:
+    """Aggregate counts for ops — no bodies, tokens, or credentials."""
+    from sqlalchemy import func
+
+    rows = (
+        await db.execute(
+            select(EmailOutbox.status, func.count()).group_by(EmailOutbox.status)
+        )
+    ).fetchall()
+    by_status = {str(s or "unknown"): int(c) for s, c in rows}
+
+    oldest = (
+        await db.execute(
+            select(EmailOutbox.created_at)
+            .where(EmailOutbox.status.in_([OUTBOX_PENDING, OUTBOX_RETRYABLE]))
+            .order_by(EmailOutbox.created_at.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    last_delivered = (
+        await db.execute(
+            select(EmailOutbox.delivered_at)
+            .where(EmailOutbox.status == OUTBOX_DELIVERED)
+            .order_by(EmailOutbox.delivered_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    return {
+        "pending": by_status.get(OUTBOX_PENDING, 0),
+        "processing": by_status.get(OUTBOX_PROCESSING, 0),
+        "delivered": by_status.get(OUTBOX_DELIVERED, 0),
+        "retryable_failed": by_status.get(OUTBOX_RETRYABLE, 0),
+        "permanently_failed": by_status.get(OUTBOX_PERMANENT, 0),
+        "oldest_pending_at": oldest.isoformat() if oldest else None,
+        "last_delivered_at": last_delivered.isoformat() if last_delivered else None,
+    }
+
+
+async def _verify_outbox_authorization(db: AsyncSession, row: EmailOutbox) -> str | None:
+    """Independent checks: outbox ID alone cannot bypass approval validation."""
     if not row.approval_token_id:
         return "missing_approval_token_id"
     if not row.organisation_id:
@@ -128,7 +207,6 @@ async def _verify_outbox_authorization(db: AsyncSession, row: EmailOutbox) -> st
         return "token_application_mismatch"
     if token.action != "send_funder_email":
         return f"token_action_invalid:{token.action}"
-    # Token must have been consumed by the API (approval path) before enqueue
     if token.status not in ("consumed", "delivered"):
         return f"token_status_not_usable:{token.status}"
 
@@ -145,12 +223,22 @@ async def _verify_outbox_authorization(db: AsyncSession, row: EmailOutbox) -> st
     return None
 
 
-async def process_outbox_row(db: AsyncSession, outbox_id: str) -> dict[str, Any]:
+async def process_outbox_row(
+    db: AsyncSession,
+    outbox_id: str,
+    *,
+    expected_organisation_id: str | None = None,
+) -> dict[str, Any]:
     """Send one outbox row; delivered only after provider accepts.
 
-    Worker must independently verify persisted outbox, org, application,
-    approval token, action, token state, and content digest.
+    When expected_organisation_id is set (Celery payload), the row's org must match
+    before send — prevents using another org's context.
     """
+    if expected_organisation_id:
+        from app.db import set_tenant_guc
+
+        await set_tenant_guc(db, expected_organisation_id)
+
     row = await claim_outbox_row(db, outbox_id)
     if not row:
         current = await db.get(EmailOutbox, outbox_id)
@@ -161,6 +249,22 @@ async def process_outbox_row(db: AsyncSession, outbox_id: str) -> dict[str, Any]
                 "message_id": current.message_id,
             }
         return {"status": "not_claimable", "outbox_id": outbox_id}
+
+    if expected_organisation_id and row.organisation_id != expected_organisation_id:
+        row.status = OUTBOX_PERMANENT
+        row.last_error = "organisation_context_mismatch"
+        row.attempts = (row.attempts or 0) + 1
+        row.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+        return {
+            "status": OUTBOX_PERMANENT,
+            "detail": "organisation_context_mismatch",
+            "outbox_id": outbox_id,
+        }
+
+    from app.db import set_tenant_guc
+
+    await set_tenant_guc(db, row.organisation_id)
 
     auth_err = await _verify_outbox_authorization(db, row)
     if auth_err:
@@ -203,7 +307,6 @@ async def process_outbox_row(db: AsyncSession, outbox_id: str) -> dict[str, Any]
         await db.flush()
         return {"status": status, "detail": str(exc), "attempts": row.attempts}
 
-    # Provider confirmed (or dry-run accepted) — only now mark delivered
     row.status = OUTBOX_DELIVERED
     row.message_id = result.message_id
     row.attempts = (row.attempts or 0) + 1
@@ -216,4 +319,43 @@ async def process_outbox_row(db: AsyncSession, outbox_id: str) -> dict[str, Any]
         "message_id": result.message_id,
         "outbox_id": row.id,
         "dry_run": result.dry_run,
+        "organisation_id": row.organisation_id,
     }
+
+
+def dispatch_outbox_task(outbox_id: str, organisation_id: str) -> dict[str, Any]:
+    """Enqueue Celery task after commit. Inline when test/dev without broker.
+
+    Never call before the outbox row is committed.
+    """
+    from app.workers import send_communication
+
+    env = (os.getenv("GRANTPILOT_ENV") or "development").lower()
+    eager = os.getenv("GRANTPILOT_CELERY_TASK_ALWAYS_EAGER", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    # Tests: always process inline so CI does not require Redis
+    if env == "test" or eager:
+        result = send_communication(
+            {"outbox_id": outbox_id, "organisation_id": organisation_id}
+        )
+        return {"dispatch": "inline", "result": result, "outbox_id": outbox_id}
+
+    try:
+        async_result = send_communication.delay(
+            {"outbox_id": outbox_id, "organisation_id": organisation_id}
+        )
+        return {
+            "dispatch": "celery",
+            "task_id": getattr(async_result, "id", None),
+            "outbox_id": outbox_id,
+        }
+    except Exception as exc:  # noqa: BLE001
+        # Broker down — leave pending for recovery dispatcher
+        return {
+            "dispatch": "deferred_recovery",
+            "detail": str(exc)[:500],
+            "outbox_id": outbox_id,
+        }
