@@ -31,6 +31,12 @@ SKIP_JSON_LD_TYPES = {
     "website",
 }
 
+# Only currently-open posted opportunities are open_call.
+# forecasted / closed / unknown are never open_call.
+OPEN_CALL_STATUSES = frozenset({"posted"})
+FORECAST_STATUSES = frozenset({"forecasted", "forecast"})
+CLOSED_STATUSES = frozenset({"closed", "archived", "cancelled", "canceled"})
+
 
 def _parse_grants_date(value: str | None) -> datetime | None:
     if not value or not str(value).strip():
@@ -47,10 +53,28 @@ def _parse_grants_date(value: str | None) -> datetime | None:
     return None
 
 
-def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
-    """Parse official Grants.gov Search2 JSON into open_call records.
+def _grants_record_type(status: str) -> str:
+    status = (status or "").strip().lower()
+    if status in OPEN_CALL_STATUSES:
+        return "open_call"
+    if status in FORECAST_STATUSES:
+        return "funding_programme"  # not yet open
+    if status in CLOSED_STATUSES:
+        return "other"
+    # Unknown / empty status — never treat as open call
+    return "other"
 
-    Response shape (official): { errorcode, data: { hitCount, oppHits: [...] } }
+
+def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
+    """Parse official Grants.gov Search2 JSON.
+
+    Response shape: { errorcode, data: { hitCount, oppHits: [...] } }
+
+    Semantics:
+    - Only oppStatus=posted → open_call
+    - forecasted / closed / unknown → not open_call
+    - countries always US (never invent international eligibility)
+    - application route = official grants.gov detail URL
     """
     out: list[ExtractedOpportunity] = []
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
@@ -69,8 +93,9 @@ def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
         source_url = f"https://www.grants.gov/search-results-detail/{opp_id}"
 
         agency = hit.get("agencyName") or hit.get("agency") or hit.get("agencyCode")
-        status = (hit.get("oppStatus") or hit.get("status") or "").lower()
-        record_type = "open_call" if status in ("posted", "forecasted", "open", "") else "other"
+        status_raw = hit.get("oppStatus") or hit.get("status") or ""
+        status = str(status_raw).lower().strip()
+        record_type = _grants_record_type(status)
 
         deadline = _parse_grants_date(hit.get("closeDate") or hit.get("closingDate"))
         published = _parse_grants_date(hit.get("openDate") or hit.get("openingDate"))
@@ -81,14 +106,30 @@ def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
             summary_bits.append(f"Opportunity number: {number}.")
         if status:
             summary_bits.append(f"Status: {status}.")
+        else:
+            summary_bits.append("Status: unknown (not classified as open_call).")
         if cfda:
             summary_bits.append(f"CFDA/ALN: {cfda}.")
+        summary_bits.append(
+            "Geography: United States federal opportunity (US applicants). "
+            "Do not assume eligibility for Kenyan or other international applicants."
+        )
 
         evidence = [title[:300]]
         if number:
             evidence.append(str(number)[:100])
         if agency:
             evidence.append(str(agency)[:100])
+        if status:
+            evidence.append(f"oppStatus={status}")
+        if hit.get("closeDate") or hit.get("closingDate"):
+            evidence.append(f"closeDate={hit.get('closeDate') or hit.get('closingDate')}")
+
+        elig = (
+            "US federal grant opportunity listed on Grants.gov. "
+            "Eligibility is determined by the official notice; "
+            "international/Kenyan eligibility is not implied by presence on Grants.gov."
+        )
 
         out.append(
             ExtractedOpportunity(
@@ -101,6 +142,7 @@ def parse_grants_gov_search2_json(payload: dict) -> list[ExtractedOpportunity]:
                 deadline=deadline,
                 published_at=published,
                 countries="US",
+                eligibility_text=elig,
                 summary=" ".join(summary_bits)[:2000] or None,
                 evidence_quotes=evidence,
             )
@@ -175,15 +217,22 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
                 title=title[:500],
                 funder="U.S. Government (Grants.gov)",
                 source_url=urljoin(page_url, f"/search-results-detail/{opp_no}")[:1000],
+                application_url=urljoin(page_url, f"/search-results-detail/{opp_no}")[:1000],
                 opportunity_type="grant",
-                record_type="open_call",
+                record_type="other",  # HTML listing alone does not prove posted status
+                countries="US",
+                eligibility_text=(
+                    "US federal listing; posted status and international eligibility "
+                    "must be confirmed on the official notice."
+                ),
                 evidence_quotes=[f"opp={opp_no}", title[:300]],
             )
         )
     for item in _from_json_ld(html, page_url):
         if not item.funder:
             item.funder = "U.S. Government (Grants.gov)"
-        item.record_type = "open_call"
+        item.record_type = "other"
+        item.countries = item.countries or "US"
         out.append(item)
     if not out and meta.get("og:title"):
         title = meta["og:title"]
@@ -194,7 +243,8 @@ def parse_grants_gov(html: str, page_url: str) -> list[ExtractedOpportunity]:
                     funder="U.S. Government (Grants.gov)",
                     source_url=page_url,
                     opportunity_type="grant",
-                    record_type="open_call",
+                    record_type="other",
+                    countries="US",
                     summary=meta.get("og:description"),
                     evidence_quotes=[title[:300]],
                 )
