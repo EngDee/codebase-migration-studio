@@ -1,4 +1,4 @@
-"""Funder follow-up email — requires approved send_funder_email token + outbox."""
+"""Funder follow-up email — requires approved send_funder_email token + durable outbox."""
 from __future__ import annotations
 
 import re
@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import FundingOpportunity
 from app.services.opportunity_gate import assert_opportunity_usable
-from app.services.outbox import build_final_funder_message, enqueue_email, process_outbox_row
+from app.services.outbox import build_final_funder_message, enqueue_email
 from app.workflow import consume_approval_for_external_action, get_org_application
 
 router = APIRouter(prefix="/api/v1/communications", tags=["communications"])
@@ -23,12 +23,20 @@ class FollowUpEmailIn(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=10, max_length=20000)
     reply_to: EmailStr | None = None
-    use_queue: bool = False
+    # retained for API compat; funder email always goes through outbox after commit
+    use_queue: bool = True
 
 
 @router.post("/follow-up")
 async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSession):
-    """Send follow-up only after founder-approved token; digest binds full final message."""
+    """Enqueue funder email only after founder-approved token; process after commit.
+
+    Sequence (crash-safe):
+    1. Build immutable final message + digest
+    2. Consume approval token + insert outbox in same DB transaction
+    3. Commit
+    4. Dispatch worker / process only committed pending rows
+    """
     if not _EMAIL_RE.match(str(body.to_email)):
         raise HTTPException(status_code=400, detail="Invalid recipient email")
 
@@ -74,8 +82,25 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         content_digest=content_digest,
         idempotency_key=idem,
     )
-    # Process immediately (still durable: concurrent workers use claim)
+
+    await write_audit(
+        db,
+        "communication.follow_up.enqueued",
+        ctx["organisation_id"],
+        ctx["user_id"],
+        f"to={body.to_email};token={token.id};outbox={outbox.id};digest={content_digest[:16]}",
+    )
+    # CRITICAL: commit token consume + outbox insert before any send
+    await db.commit()
+
+    # Process only after commit (same process for tests; Celery path uses outbox_id)
+    from app.services.outbox import process_outbox_row
+
     send_result = await process_outbox_row(db, outbox.id)
+    await db.commit()
+
+    # Refresh status after processing
+    await db.refresh(outbox)
 
     result_status = send_result.get("status") or "unknown"
     message_id = send_result.get("message_id")
