@@ -1,10 +1,12 @@
-"""End-to-end fixture workflow: discover → match → draft → approve → communicate."""
+"""End-to-end fixture workflow: discover → verify → match → draft → approve → communicate."""
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
-from app.db import Base, engine, init_db
+from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
+from app.models import FundingOpportunity
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
 
 
@@ -52,14 +54,24 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         assert body.get("status") == "ok"
         assert body.get("mode") == "fixtures"
 
+        # Simulate human verification — sample cannot be used for funder email
+        async with SessionLocal() as db:
+            rows = list((await db.execute(select(FundingOpportunity))).scalars().all())
+            assert rows
+            for r in rows:
+                r.verification_status = "verified"
+                r.record_type = "open_call"
+                r.countries = r.countries or "KE"
+            await db.commit()
+            opp_id = rows[0].id
+
         opps = await client.get("/api/v1/opportunities", headers=headers)
         assert opps.status_code == 200, opps.text
         payload = opps.json()
         items = payload if isinstance(payload, list) else (
             payload.get("items") or payload.get("opportunities") or []
         )
-        assert len(items) >= 1, "Expected fixture opportunities after discovery run"
-        opp_id = items[0]["id"]
+        assert len(items) >= 1, "Expected verified opportunities after human verification"
 
         created = await client.post(
             "/api/v1/applications",
@@ -92,6 +104,8 @@ async def test_fixture_e2e_discovery_to_approved_communication():
             },
         )
         assert req.status_code == 200, req.text
+        preview = req.json().get("message_preview") or {}
+        assert "Sent via GrantPilot" in (preview.get("body") or "")
         approval = req.json()["token"]
 
         blocked = await client.post(
@@ -126,6 +140,7 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         assert sent.status_code == 200, sent.text
         assert sent.json()["approval_token_status"] == "consumed"
         assert sent.json().get("content_digest")
+        assert sent.json().get("outbox_id")
 
         funder_mail = [
             m
