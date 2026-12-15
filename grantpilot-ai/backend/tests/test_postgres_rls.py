@@ -16,7 +16,6 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-# Prefer dedicated non-superuser URL; fall back only if it is not a superuser DSN
 URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL") or os.getenv("GRANTPILOT_DATABASE_URL", "")
 IS_PG = URL.startswith("postgresql")
 
@@ -120,7 +119,10 @@ async def test_rls_policy_exists_on_tenant_tables(pg_engine):
                     SELECT tablename, rowsecurity
                     FROM pg_tables
                     WHERE schemaname = 'public'
-                      AND tablename IN ('startup_profiles', 'documents', 'saved_opportunities', 'applications')
+                      AND tablename IN (
+                        'startup_profiles', 'documents', 'saved_opportunities',
+                        'applications', 'email_outbox'
+                      )
                     """
                 )
             )
@@ -130,3 +132,113 @@ async def test_rls_policy_exists_on_tenant_tables(pg_engine):
         assert by_name.get("documents") is True
         assert by_name.get("saved_opportunities") is True
         assert by_name.get("applications") is True
+        assert by_name.get("email_outbox") is True
+
+
+@pytest.mark.asyncio
+async def test_rls_email_outbox_isolation(pg_engine):
+    org_a = str(uuid.uuid4())
+    org_b = str(uuid.uuid4())
+    row_a = str(uuid.uuid4())
+    row_b = str(uuid.uuid4())
+
+    factory = async_sessionmaker(pg_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async with factory() as session:
+        await session.execute(
+            text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
+            {"id": org_a, "name": "Outbox Org A"},
+        )
+        await session.execute(
+            text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
+            {"id": org_b, "name": "Outbox Org B"},
+        )
+
+        await _set_org(session, org_a)
+        await session.execute(
+            text(
+                """
+                INSERT INTO email_outbox (
+                    id, organisation_id, to_addresses_json, subject, body,
+                    content_digest, status, attempts, idempotency_key
+                ) VALUES (
+                    :id, :org, :to_json, :subject, :body,
+                    :digest, 'pending', 0, :idem
+                )
+                """
+            ),
+            {
+                "id": row_a,
+                "org": org_a,
+                "to_json": '["a@example.com"]',
+                "subject": "A",
+                "body": "body-a",
+                "digest": "d" * 64,
+                "idem": f"idem-a-{row_a[:8]}",
+            },
+        )
+
+        await _set_org(session, org_b)
+        await session.execute(
+            text(
+                """
+                INSERT INTO email_outbox (
+                    id, organisation_id, to_addresses_json, subject, body,
+                    content_digest, status, attempts, idempotency_key
+                ) VALUES (
+                    :id, :org, :to_json, :subject, :body,
+                    :digest, 'pending', 0, :idem
+                )
+                """
+            ),
+            {
+                "id": row_b,
+                "org": org_b,
+                "to_json": '["b@example.com"]',
+                "subject": "B",
+                "body": "body-b",
+                "digest": "e" * 64,
+                "idem": f"idem-b-{row_b[:8]}",
+            },
+        )
+        await session.commit()
+
+    async with factory() as session:
+        await _set_org(session, org_a)
+        rows = (await session.execute(text("SELECT id FROM email_outbox"))).fetchall()
+        assert len(rows) == 1
+        assert rows[0][0] == row_a
+
+        # Cross-tenant update must affect 0 rows
+        upd = await session.execute(
+            text("UPDATE email_outbox SET subject = 'hacked' WHERE id = :id"),
+            {"id": row_b},
+        )
+        assert upd.rowcount == 0
+
+        # Cross-tenant insert under wrong org must fail WITH CHECK
+        with pytest.raises(Exception):
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO email_outbox (
+                        id, organisation_id, to_addresses_json, subject, body,
+                        content_digest, status, attempts, idempotency_key
+                    ) VALUES (
+                        :id, :org, '[]', 'x', 'y', :digest, 'pending', 0, :idem
+                    )
+                    """
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": org_b,
+                    "digest": "f" * 64,
+                    "idem": f"idem-bad-{uuid.uuid4().hex[:8]}",
+                },
+            )
+            await session.commit()
+        await session.rollback()
+
+        await session.execute(text("SELECT set_config('app.current_org_id', '', false)"))
+        empty = (await session.execute(text("SELECT count(*) FROM email_outbox"))).scalar()
+        assert empty == 0
