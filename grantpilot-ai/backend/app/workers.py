@@ -74,7 +74,6 @@ def _run_async(coro):
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    # Nested event loop (API/test path calling worker helpers): isolate in a thread
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coro).result()
 
@@ -107,6 +106,7 @@ def run_discovery(
             "errors": ["GRANTPILOT_DISCOVERY_LIVE is not enabled"],
         }
 
+    # Discovery uses the application/catalog DB role (global funding_sources).
     from app.db import SessionLocal
     from app.discovery.hunter import run_grant_hunter
 
@@ -132,8 +132,7 @@ def run_discovery(
 def send_communication(payload: dict | None = None) -> dict:
     """Process funder email only via durable outbox (no direct SMTP fallback).
 
-    Requires payload["outbox_id"]. Optional organisation_id from enqueue is validated
-    against the row. Worker sets transaction-local tenant GUC from the row.
+    Uses the worker DB session factory (grantpilot_worker role under Postgres).
     """
     payload = payload or {}
     action = payload.get("action") or "send_funder_email"
@@ -154,11 +153,13 @@ def send_communication(payload: dict | None = None) -> dict:
 
     organisation_id = (payload.get("organisation_id") or "").strip() or None
 
-    from app.db import SessionLocal
+    from app.db import get_worker_session_factory
     from app.services.outbox import process_outbox_row
 
+    WorkerSession = get_worker_session_factory()
+
     async def _via_outbox():
-        async with SessionLocal() as db:
+        async with WorkerSession() as db:
             result = await process_outbox_row(
                 db, outbox_id, expected_organisation_id=organisation_id
             )
@@ -172,30 +173,28 @@ def send_communication(payload: dict | None = None) -> dict:
 
 @celery_app.task(name="app.workers.recover_outbox")
 def recover_outbox() -> dict:
-    """Periodic recovery: reclaim stale processing + dispatch pending/retryable.
-
-    Safe under concurrent recovery workers: claim is atomic; already-delivered is no-op.
-    Does not require the original API request to still be alive.
-    """
-    from app.db import SessionLocal
+    """Periodic recovery via worker DB role: reclaim stale + process pending."""
+    from app.db import get_worker_session_factory
     from app.services.outbox import (
         list_dispatch_candidates,
         process_outbox_row,
         reclaim_stale_processing,
     )
 
+    WorkerSession = get_worker_session_factory()
+
     async def _recover():
-        async with SessionLocal() as db:
+        async with WorkerSession() as db:
             reclaimed = await reclaim_stale_processing(db)
             await db.commit()
 
         results: list[dict] = []
-        async with SessionLocal() as db:
+        async with WorkerSession() as db:
             candidates = await list_dispatch_candidates(db)
             await db.commit()
 
         for outbox_id, organisation_id in candidates:
-            async with SessionLocal() as db:
+            async with WorkerSession() as db:
                 r = await process_outbox_row(
                     db, outbox_id, expected_organisation_id=organisation_id
                 )
