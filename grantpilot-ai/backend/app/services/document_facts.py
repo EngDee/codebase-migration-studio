@@ -1,23 +1,26 @@
 """Extract structured candidate facts from document bytes.
 
-Text-layer only (text/plain and embedded PDF text when present).
+Text-layer only via plain text, pypdf (PDF), and python-docx (DOCX).
 Does not invent registration numbers, financial figures, or partnerships.
-OCR for scanned images is a separate capability and remains partial until
-an OCR provider is configured and validated.
+OCR for scanned images remains behind GRANTPILOT_OCR_ENABLED (not implemented here).
 """
 from __future__ import annotations
 
+import io
+import os
 import re
 from dataclasses import dataclass
 
-EXTRACTOR_VERSION = "text-v1"
+EXTRACTOR_VERSION = "text-v2"
 
-# Conservative patterns — only surface when explicit labels appear in source text.
+# Hyphen last in class so it is literal; allow letters, digits, slash, period, hyphen.
+_REG_VALUE = r"([A-Za-z0-9][A-Za-z0-9./-]{2,40})"
+
 _PATTERNS: list[tuple[str, re.Pattern[str], float]] = [
     (
         "registration_number",
         re.compile(
-            r"(?i)(?:registration|reg\.?|certificate)\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Z0-9][A-Z0-9\\-/]{3,30})",
+            rf"(?i)(?:registration|reg\.?|certificate)\s*(?:no\.?|number|#)?\s*[:#]?\s*{_REG_VALUE}",
         ),
         0.75,
     ),
@@ -63,43 +66,107 @@ class ExtractedFact:
     page_ref: str | None
     excerpt: str
     confidence: float
+    page_ref_approximate: bool = True
 
 
-def _decode_text(data: bytes, content_type: str | None) -> str | None:
-    ct = (content_type or "").lower()
-    if ct.startswith("text/") or ct in ("", "application/json"):
-        for enc in ("utf-8", "latin-1"):
-            try:
-                return data.decode(enc)
-            except UnicodeDecodeError:
-                continue
-        return None
-    if "pdf" in ct:
-        # Best-effort: extract readable ASCII/UTF-8 fragments from PDF streams.
-        # Not a full PDF parser; scanned PDFs without text layer yield nothing.
+def _ocr_enabled() -> bool:
+    return (os.getenv("GRANTPILOT_OCR_ENABLED") or "").lower() in ("1", "true", "yes")
+
+
+def _decode_plain(data: bytes) -> str | None:
+    for enc in ("utf-8", "latin-1"):
         try:
-            raw = data.decode("latin-1", errors="ignore")
-        except Exception:
-            return None
-        # Pull text-ish runs between parentheses (common in content streams)
-        chunks = re.findall(r"\(([^)]{4,200})\)", raw)
-        if not chunks:
-            # Fallback: contiguous printable runs
-            runs = re.findall(r"[\x20-\x7e]{20,}", raw)
-            text = "\n".join(runs[:200])
-        else:
-            text = "\n".join(chunks[:400])
-        return text if len(text.strip()) >= 20 else None
-    # Images / office docs: no silent OCR invention
+            text = data.decode(enc)
+            return text if text.strip() else None
+        except UnicodeDecodeError:
+            continue
     return None
 
 
-def _page_ref_for_offset(text: str, start: int) -> str:
-    # Approximate page by form-feed or ~3000-char pages
+def _decode_pdf(data: bytes) -> tuple[str | None, list[tuple[int, str]]]:
+    """Return full text and per-page texts using pypdf."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return None, []
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception:
+        return None, []
+    pages: list[tuple[int, str]] = []
+    parts: list[str] = []
+    for i, page in enumerate(reader.pages):
+        try:
+            t = page.extract_text() or ""
+        except Exception:
+            t = ""
+        t = t.strip()
+        if t:
+            pages.append((i + 1, t))
+            parts.append(t)
+    text = "\n\n".join(parts)
+    return (text if len(text.strip()) >= 8 else None), pages
+
+
+def _decode_docx(data: bytes) -> str | None:
+    try:
+        from docx import Document as DocxDocument
+    except ImportError:
+        return None
+    try:
+        doc = DocxDocument(io.BytesIO(data))
+    except Exception:
+        return None
+    parts = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+    text = "\n".join(parts)
+    return text if len(text.strip()) >= 8 else None
+
+
+def _decode_text(
+    data: bytes, content_type: str | None, filename: str | None
+) -> tuple[str | None, list[tuple[int, str]]]:
+    ct = (content_type or "").lower()
+    name = (filename or "").lower()
+
+    if ct.startswith("text/") or ct in ("", "application/json") or name.endswith(".txt"):
+        return _decode_plain(data), []
+
+    if "pdf" in ct or name.endswith(".pdf"):
+        return _decode_pdf(data)
+
+    if (
+        "wordprocessingml" in ct
+        or ct == "application/msword"
+        or name.endswith(".docx")
+        or name.endswith(".doc")
+    ):
+        return _decode_docx(data), []
+
+    if ct.startswith("image/"):
+        # OCR is intentionally not run unless a validated provider is wired.
+        _ = _ocr_enabled()
+        return None, []
+
+    # Unknown type: try plain decode only
+    return _decode_plain(data), []
+
+
+def _page_ref_for_offset(
+    text: str, start: int, pages: list[tuple[int, str]]
+) -> tuple[str, bool]:
+    if pages:
+        # Map character offset into concatenated page texts
+        cursor = 0
+        for num, page_text in pages:
+            end = cursor + len(page_text)
+            if start <= end:
+                return f"page:{num}", False
+            cursor = end + 2  # account for \n\n join
+        return f"page:{pages[-1][0]}", True
     prefix = text[:start]
     if "\f" in prefix:
-        return f"page:{prefix.count(chr(12)) + 1}"
-    return f"offset:{start // 3000 + 1}"
+        return f"page:{prefix.count(chr(12)) + 1}", False
+    return f"approx_page:{start // 3000 + 1}", True
 
 
 def extract_facts_from_bytes(
@@ -109,7 +176,7 @@ def extract_facts_from_bytes(
     filename: str | None = None,
 ) -> list[ExtractedFact]:
     """Return candidate facts grounded in source text only."""
-    text = _decode_text(data, content_type)
+    text, pages = _decode_text(data, content_type, filename)
     if not text or len(text.strip()) < 8:
         return []
 
@@ -122,7 +189,6 @@ def extract_facts_from_bytes(
             value = re.sub(r"\s+", " ", value).strip(" .;,")
             if len(value) < 2:
                 continue
-            # Never treat placeholder-looking values as facts
             if re.search(r"(?i)^(n/?a|none|tbd|todo|xxx+)$", value):
                 continue
             dedupe = (key, value.lower())
@@ -130,19 +196,19 @@ def extract_facts_from_bytes(
                 continue
             seen.add(dedupe)
             start = m.start()
+            page_ref, approx = _page_ref_for_offset(text, start, pages)
             excerpt = text[max(0, start - 40) : start + len(m.group(0)) + 40].strip()
             found.append(
                 ExtractedFact(
                     fact_key=key,
                     fact_value=value[:500],
-                    page_ref=_page_ref_for_offset(text, start),
+                    page_ref=page_ref,
                     excerpt=excerpt[:400],
                     confidence=conf,
+                    page_ref_approximate=approx,
                 )
             )
             if len(found) >= 40:
                 return found
 
-    # Filename category hint is metadata only — not a business fact.
-    _ = filename
     return found
