@@ -8,6 +8,7 @@ from app.api import (
     auth,
     billing,
     communications,
+    dev,
     discovery,
     documents,
     health,
@@ -33,3 +34,4 @@ api_router.include_router(communications.router)
 api_router.include_router(billing.router)
 api_router.include_router(admin.router)
 api_router.include_router(verification.router)
+api_router.include_router(dev.router)

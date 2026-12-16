@@ -23,7 +23,11 @@ class Settings(BaseSettings):
     # Celery outbox workers must use a NOSUPERUSER/NOBYPASSRLS role (grantpilot_worker).
     # Required in production; dev/test may omit and fall back to GRANTPILOT_DATABASE_URL.
     GRANTPILOT_WORKER_DATABASE_URL: str | None = None
-    GRANTPILOT_CORS_ORIGINS: str = "http://localhost:5173"
+    # Include both localhost and 127.0.0.1 — browsers treat them as distinct origins.
+    GRANTPILOT_CORS_ORIGINS: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:4173,http://127.0.0.1:4173"
+    )
     GRANTPILOT_STORAGE_ROOT: str = "./storage_data"
     GRANTPILOT_STORAGE_BACKEND: str = "local"
     GRANTPILOT_S3_ENDPOINT: str | None = None
@@ -57,7 +61,6 @@ class Settings(BaseSettings):
     # Comma-separated emails bootstrapped as platform admins (optional)
     GRANTPILOT_PLATFORM_ADMIN_EMAILS: str = ""
 
-    # Optional LLM model service (OpenAI-compatible). Disabled by default.
     GRANTPILOT_LLM_ENABLED: bool = False
     GRANTPILOT_LLM_API_KEY: str | None = None
     GRANTPILOT_LLM_BASE_URL: str | None = None
