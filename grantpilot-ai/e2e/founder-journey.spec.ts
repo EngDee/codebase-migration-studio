@@ -1,19 +1,58 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page, type Response } from "@playwright/test";
 import path from "path";
 import { fileURLToPath } from "url";
+import fs from "fs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const API = process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_URL || "http://127.0.0.1:8001";
+const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_URL || "http://127.0.0.1:8001").replace(
+  /\/$/,
+  "",
+);
+
+type ApiNote = { method: string; url: string; status: number };
+
+function redact(url: string): string {
+  return url.replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]");
+}
+
+async function attachDiagnostics(page: Page, notes: ApiNote[], consoleLines: string[]) {
+  const bodyText = await page.locator("body").innerText().catch(() => "");
+  const summary = [
+    `url=${page.url()}`,
+    `api_calls=${notes.map((n) => `${n.method} ${n.status} ${redact(n.url)}`).join(" | ")}`,
+    `console=${consoleLines.slice(-20).join(" || ")}`,
+    `visible_excerpt=${bodyText.slice(0, 800).replace(/\s+/g, " ")}`,
+  ].join("\n");
+  await test.info().attach("diagnostics.txt", {
+    body: summary,
+    contentType: "text/plain",
+  });
+}
 
 test.describe("Founder journey", () => {
-  test("register → profile → document facts → application path UI", async ({ page }) => {
-    // Skip gracefully if API is down (CI job starts API separately when configured)
-    try {
-      const health = await fetch(`${API.replace(/\/$/, "")}/health`);
-      if (!health.ok) test.skip(true, "API health not ok");
-    } catch {
-      test.skip(true, "API not reachable");
-    }
+  test("full controlled application journey", async ({ page }) => {
+    const apiNotes: ApiNote[] = [];
+    const consoleLines: string[] = [];
+
+    page.on("console", (msg) => {
+      const t = msg.type();
+      if (t === "error" || t === "warning") {
+        consoleLines.push(`${t}: ${msg.text().slice(0, 300)}`);
+      }
+    });
+    page.on("pageerror", (err) => {
+      consoleLines.push(`pageerror: ${err.message.slice(0, 300)}`);
+    });
+    page.on("response", (res: Response) => {
+      const url = res.url();
+      if (url.includes("/api/") || url.includes("/health")) {
+        apiNotes.push({ method: res.request().method(), url: redact(url), status: res.status() });
+      }
+    });
+
+    // API must be up
+    const health = await fetch(`${API}/health`);
+    expect(health.ok, `API health failed at ${API}`).toBeTruthy();
 
     const email = `founder-${Date.now()}@example.com`;
     const password = "password12345";
@@ -21,34 +60,111 @@ test.describe("Founder journey", () => {
     await page.goto("/");
     await expect(page.getByTestId("auth-screen")).toBeVisible();
 
+    // Register
     await page.getByTestId("toggle-auth-mode").click();
     await page.getByTestId("auth-email").fill(email);
     await page.getByTestId("auth-password").fill(password);
     await page.getByTestId("auth-org").fill("E2E Founder Org");
-    await page.getByTestId("auth-submit").click();
 
-    await expect(page.getByText("FUNDING COMMAND CENTRE").or(page.getByText("Good to have you here"))).toBeVisible({
-      timeout: 30_000,
-    });
+    const registerWait = page.waitForResponse(
+      (r) => r.url().includes("/api/v1/auth/register") && r.request().method() === "POST",
+      { timeout: 30_000 },
+    );
+    await page.getByTestId("auth-submit").click();
+    const regRes = await registerWait;
+    expect(regRes.status(), `register status body=${await regRes.text().catch(() => "")}`).toBe(200);
+    const regJson = await regRes.json();
+    expect(regJson.access_token, "JWT missing from register response").toBeTruthy();
+
+    // Authenticated dashboard
+    await expect(page.getByTestId("dashboard-overview")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Good to have you here")).toBeVisible();
 
     // Profile
     await page.getByRole("button", { name: "My startup" }).click();
+    await expect(page.getByTestId("my-startup")).toBeVisible();
     await page.getByTestId("profile-name").fill("E2E Climate Coop");
     await page.getByTestId("profile-summary").fill("Community climate adaptation cooperative in Kenya.");
     await page.getByTestId("save-profile").click();
+    await expect(page.getByText(/Profile saved/i)).toBeVisible({ timeout: 15_000 });
 
-    // Document upload + extract
+    // Upload + extract + confirm
     const fixture = path.join(__dirname, "fixtures", "company-profile.txt");
+    expect(fs.existsSync(fixture)).toBeTruthy();
     await page.getByTestId("document-upload").setInputFiles(fixture);
-    await page.getByTestId("extract-facts").click({ timeout: 30_000 }).catch(() => {});
-    // Confirm registration if present
-    const confirmBtn = page.getByTestId("confirm-fact-registration_number");
-    if (await confirmBtn.isVisible().catch(() => false)) {
-      await confirmBtn.click();
-    }
+    await expect(page.getByTestId("documents-panel")).toBeVisible();
+    await page.getByTestId("extract-facts").click();
+    await expect(page.getByTestId("pending-facts")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(/registration_number/i).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/PVT-E2E-2026/i).first()).toBeVisible();
 
-    // Applications tab
+    const confirmBtn = page.getByTestId("confirm-fact-registration_number");
+    await expect(confirmBtn).toBeVisible();
+    await confirmBtn.click();
+    await expect(page.getByText(/confirmed/i).first()).toBeVisible({ timeout: 15_000 });
+
+    // Seed controlled verified opportunity via authenticated API (no DB side-channel)
+    const token = await page.evaluate(() => localStorage.getItem("grantpilot_token"));
+    expect(token).toBeTruthy();
+    const seedRes = await fetch(`${API}/api/v1/dev/seed-e2e-opportunity`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(seedRes.status, await seedRes.text()).toBe(200);
+    const seeded = await seedRes.json();
+    expect(seeded.id).toBe("e2e-verified-climate-grant");
+
+    // Applications pipeline
     await page.getByRole("button", { name: "Applications" }).click();
     await expect(page.getByTestId("application-pipeline")).toBeVisible();
+
+    // Select seeded opportunity (option text contains title)
+    await page.getByTestId("select-opportunity").selectOption({ value: "e2e-verified-climate-grant" });
+    await page.getByTestId("create-application").click();
+
+    await page.getByTestId("run-eligibility").click();
+    await expect(page.getByTestId("eligibility-panel")).toBeVisible({ timeout: 20_000 });
+
+    await page.getByTestId("run-draft").click();
+    await expect(page.getByTestId("proposal-editor")).toBeVisible({ timeout: 20_000 });
+    // Confirmed registration must appear in generated draft
+    await expect(page.getByTestId("proposal-editor")).toContainText(/PVT-E2E-2026/);
+
+    // Edit a section and save
+    const firstSection = page.getByTestId("section-0");
+    await expect(firstSection).toBeVisible();
+    const edited = (await firstSection.inputValue()) + "\n\n[Founder edit] Verified local adaptation plan.";
+    await firstSection.fill(edited);
+    await page.getByTestId("save-draft").click();
+    await expect(page.getByText(/Draft edits saved/i)).toBeVisible({ timeout: 15_000 });
+
+    // Reload pipeline state
+    await page.getByRole("button", { name: /Refresh/i }).first().click();
+    await expect(page.getByTestId("section-0")).toContainText("[Founder edit]");
+
+    // Request approval + package
+    await page.getByTestId("request-approval").click();
+    await expect(page.getByTestId("approval-preview").or(page.getByTestId("approval-actions"))).toBeVisible({
+      timeout: 20_000,
+    });
+    // Open package if not auto-shown
+    if (!(await page.getByTestId("approval-preview").isVisible().catch(() => false))) {
+      await page.getByRole("button", { name: /Open approval package/i }).click();
+    }
+    await expect(page.getByTestId("approval-preview")).toBeVisible({ timeout: 15_000 });
+
+    await page.getByTestId("approve-application").click();
+    await expect(page.getByText(/Approval approved/i)).toBeVisible({ timeout: 15_000 });
+
+    await page.getByTestId("submission-reference").fill("GRANT-E2E-REF-42");
+    await page.getByTestId("external-submit").click();
+    await expect(page.getByText(/Recorded as submitted|human-led|portal_automation/i)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await page.getByRole("button", { name: /Refresh/i }).first().click();
+    await expect(page.locator("body")).toContainText("GRANT-E2E-REF-42");
+
+    await attachDiagnostics(page, apiNotes, consoleLines);
   });
 });

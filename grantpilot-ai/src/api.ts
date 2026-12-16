@@ -328,6 +328,12 @@ export const api = {
     }) as Promise<DocumentFact>,
   listConfirmedFacts: () =>
     request("/api/v1/documents/facts/confirmed") as Promise<DocumentFact[]>,
+  seedE2eOpportunity: () =>
+    request("/api/v1/dev/seed-e2e-opportunity", { method: "POST" }) as Promise<{
+      id: string;
+      title: string;
+      verification_status: string;
+    }>,
   downloadUrl: (documentId: string) => `${API_BASE}/api/v1/documents/${documentId}/download`,
   adminSettings: () =>
     request("/api/v1/admin/settings") as Promise<{ settings: AdminSetting[]; catalog_size: number }>,
