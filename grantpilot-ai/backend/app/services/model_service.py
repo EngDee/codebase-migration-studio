@@ -2,8 +2,7 @@
 
 Default path is the deterministic gap-honest template engine.
 Optional LLM path is only used when GRANTPILOT_LLM_ENABLED=true and an API
-key/base URL are configured. LLM output is still constrained: no fabricated
-budgets/registrations/partnerships; mode is always labeled honestly.
+key/base URL are configured. Confirmed facts are used on BOTH paths.
 """
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ def llm_configured() -> bool:
     settings = get_settings()
     enabled = (os.getenv("GRANTPILOT_LLM_ENABLED") or "").lower() in ("1", "true", "yes")
     if not enabled:
-        # Also allow settings attribute when present
         enabled = bool(getattr(settings, "GRANTPILOT_LLM_ENABLED", False))
     key = os.getenv("GRANTPILOT_LLM_API_KEY") or getattr(settings, "GRANTPILOT_LLM_API_KEY", None)
     base = os.getenv("GRANTPILOT_LLM_BASE_URL") or getattr(settings, "GRANTPILOT_LLM_BASE_URL", None)
@@ -51,6 +49,7 @@ def _evidence_pack(
             "Never invent budgets, registration numbers, partnerships, or impact metrics.",
             "Mark missing information explicitly as gaps.",
             "Cite sources_used as profile|opportunity|document for each section.",
+            "Only reference confirmed_facts that include document_id and fact_value.",
         ],
     }
 
@@ -64,7 +63,9 @@ async def generate_proposal(
 ) -> ProposalDraft:
     documents = documents or []
     if not llm_configured():
-        draft = draft_proposal(profile, opportunity, documents)
+        draft = draft_proposal(
+            profile, opportunity, documents, confirmed_facts=confirmed_facts
+        )
         draft.mode = "deterministic"
         return draft
 
@@ -73,10 +74,11 @@ async def generate_proposal(
         if llm_draft is not None:
             return llm_draft
     except Exception:
-        # Fail closed to deterministic template — never silent fabrication.
         pass
 
-    draft = draft_proposal(profile, opportunity, documents)
+    draft = draft_proposal(
+        profile, opportunity, documents, confirmed_facts=confirmed_facts
+    )
     draft.mode = "deterministic_fallback"
     return draft
 
@@ -94,13 +96,18 @@ async def _call_llm(
         or getattr(settings, "GRANTPILOT_LLM_BASE_URL", None)
         or ""
     ).rstrip("/")
-    model = os.getenv("GRANTPILOT_LLM_MODEL") or getattr(settings, "GRANTPILOT_LLM_MODEL", None) or "gpt-4o-mini"
+    model = (
+        os.getenv("GRANTPILOT_LLM_MODEL")
+        or getattr(settings, "GRANTPILOT_LLM_MODEL", None)
+        or "gpt-4o-mini"
+    )
 
     pack = _evidence_pack(profile, opportunity, documents, confirmed_facts)
     system = (
         "You are GrantPilot proposal writer. Return ONLY valid JSON matching the schema: "
         "{title: string, sections: [{heading, body, sources_used: string[], gaps: string[]}], "
-        "gaps_summary: string[]}. Never invent financial figures, registrations, or partners."
+        "gaps_summary: string[]}. Never invent financial figures, registrations, or partners. "
+        "Only use confirmed_facts values that appear in the evidence pack."
     )
     user = json.dumps(pack, ensure_ascii=False)[:12000]
 
@@ -154,7 +161,6 @@ async def _call_llm(
         if not cleaned_sources:
             cleaned_sources = ["profile", "opportunity"]
         gaps = [str(g) for g in (s.get("gaps") or [])][:20]
-        # Guard: reject sections that claim precise budgets without evidence markers
         if re_budget_claim(body) and "budget" not in " ".join(gaps).lower():
             if not any(
                 f.get("fact_key") == "financial_figure" for f in (confirmed_facts or [])
@@ -176,6 +182,10 @@ async def _call_llm(
     if not sections:
         return None
 
+    # Always merge deterministic evidence refs from confirmed facts
+    det = draft_proposal(
+        profile, opportunity, documents, confirmed_facts=confirmed_facts
+    )
     gaps_summary = [str(g) for g in (parsed.get("gaps_summary") or [])][:50]
     title = str(parsed.get("title") or f"Draft: {profile.company_name} — {opportunity.title}")[:500]
 
@@ -187,6 +197,7 @@ async def _call_llm(
         instrument_type=(opportunity.opportunity_type or "other").lower(),
         agent="proposal_writer",
         mode="llm",
+        evidence_used=det.evidence_used,
     )
 
 
@@ -210,6 +221,8 @@ def generate_proposal_sync(
 ) -> ProposalDraft:
     """Sync path used when LLM is disabled (tests / default)."""
     documents = documents or []
-    draft = draft_proposal(profile, opportunity, documents)
+    draft = draft_proposal(
+        profile, opportunity, documents, confirmed_facts=confirmed_facts
+    )
     draft.mode = "deterministic"
     return draft

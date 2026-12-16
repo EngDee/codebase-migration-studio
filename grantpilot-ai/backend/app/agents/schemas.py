@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +27,19 @@ class OpportunitySnapshot(BaseModel):
 class DocumentSnapshot(BaseModel):
     filename: str
     category: str = "other"
+
+
+class EvidenceRef(BaseModel):
+    """Traceable pointer to a confirmed fact or source field."""
+
+    kind: Literal["document_fact", "profile", "opportunity"] = "document_fact"
+    document_id: str | None = None
+    fact_key: str | None = None
+    fact_value: str | None = None
+    page_ref: str | None = None
+    page_ref_approximate: bool | None = None
+    excerpt: str | None = None
+    confirmed_by: str | None = None
 
 
 class EligibilityCriterion(BaseModel):
@@ -60,6 +73,7 @@ class ProposalSection(BaseModel):
     body: str
     sources_used: list[Literal["profile", "opportunity", "document"]]
     gaps: list[str] = Field(default_factory=list)
+    evidence: list[EvidenceRef] = Field(default_factory=list)
 
 
 class ProposalDraft(BaseModel):
@@ -70,6 +84,7 @@ class ProposalDraft(BaseModel):
     instrument_type: str
     agent: str = "proposal_writer"
     mode: str = "deterministic"
+    evidence_used: list[EvidenceRef] = Field(default_factory=list)
 
 
 class QualityFlag(BaseModel):
