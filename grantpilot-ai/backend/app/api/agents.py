@@ -119,7 +119,12 @@ async def run_proposal(body: ProposalRequest, ctx: CurrentContext, db: DbSession
             "fact_key": f.fact_key,
             "fact_value": f.fact_value,
             "page_ref": f.page_ref,
+            "page_ref_approximate": bool(
+                f.page_ref and str(f.page_ref).startswith("approx_")
+            ),
+            "excerpt": f.excerpt,
             "document_id": f.document_id,
+            "confirmed_by": f.confirmed_by,
         }
         for f in facts_result.scalars().all()
     ]
@@ -134,7 +139,7 @@ async def run_proposal(body: ProposalRequest, ctx: CurrentContext, db: DbSession
         "agent.proposal",
         org_id,
         ctx["user_id"],
-        f"{opp.id}:mode={draft.mode}",
+        f"{opp.id}:mode={draft.mode}:facts={len(confirmed_facts)}",
     )
     await db.commit()
     return draft
