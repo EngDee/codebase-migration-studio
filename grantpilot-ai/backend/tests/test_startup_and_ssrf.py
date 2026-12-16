@@ -1,4 +1,6 @@
 """Production startup gate + SSRF allowlist validation."""
+import pytest
+
 from app.discovery.http_fetch import _is_blocked_ip, validate_public_https_url
 from app.main import _should_create_schema_on_startup
 
@@ -15,6 +17,19 @@ def test_skip_create_all_override(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_SKIP_CREATE_ALL", "true")
     assert _should_create_schema_on_startup() is False
     monkeypatch.delenv("GRANTPILOT_SKIP_CREATE_ALL", raising=False)
+
+
+def test_production_requires_worker_database_url():
+    from app.config import Settings
+
+    with pytest.raises(ValueError, match="WORKER_DATABASE_URL"):
+        Settings(
+            GRANTPILOT_ENV="production",
+            GRANTPILOT_JWT_SECRET="x" * 40,
+            GRANTPILOT_SETTINGS_ENCRYPTION_KEY="y" * 40,
+            GRANTPILOT_DATABASE_URL="postgresql+asyncpg://u:p@localhost/db",
+            GRANTPILOT_WORKER_DATABASE_URL=None,
+        )
 
 
 def test_ssrf_blocks_metadata_and_loopback():
