@@ -14,10 +14,25 @@ RISKY_PATTERNS = [
     (r"\bwe (will|have) (partnered|raised|impacted)\b", "unverified_verb_claim"),
 ]
 
+REGISTRATION_CLAIM = re.compile(
+    r"(?i)\b(registration|certificate)\s*(number|no\.?|#)?\s*[:#]?\s*[A-Z0-9][A-Z0-9./-]{3,}",
+)
+
 
 def review_draft(draft: ProposalDraft) -> QualityReview:
     _ = QUALITY_SYSTEM
     flags: list[QualityFlag] = []
+
+    evidence_ids = {
+        e.evidence_id
+        for e in (draft.evidence_used or [])
+        if e.evidence_id and e.kind == "document_fact"
+    }
+    confirmed_values = {
+        (e.fact_value or "").strip().lower()
+        for e in (draft.evidence_used or [])
+        if e.kind == "document_fact" and e.fact_value
+    }
 
     for section in draft.sections:
         body = section.body or ""
@@ -33,18 +48,59 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
                     excerpt=body[:160],
                 )
             )
+
+        section_evidence_ids = {
+            e.evidence_id for e in (section.evidence or []) if e.evidence_id
+        }
+        has_doc_source = "document" in section.sources_used
+        has_linked_evidence = bool(section_evidence_ids) or (
+            has_doc_source and bool(evidence_ids)
+        )
+
         for pattern, code in RISKY_PATTERNS:
             if re.search(pattern, body, re.I):
-                # Only flag if section claims profile-only numbers without document support
-                if "document" not in section.sources_used:
+                if not has_linked_evidence:
                     flags.append(
                         QualityFlag(
                             severity="high",
                             code=code,
-                            message=f"Possible quantitative/unverified claim in '{section.heading}' without document source",
+                            message=(
+                                f"Possible quantitative/unverified claim in '{section.heading}' "
+                                "without linked document evidence"
+                            ),
                             excerpt=body[:160],
                         )
                     )
+
+        if REGISTRATION_CLAIM.search(body) and not has_linked_evidence:
+            # Allow if the exact confirmed registration value appears in evidence_used
+            body_l = body.lower()
+            if not any(v and v in body_l for v in confirmed_values):
+                flags.append(
+                    QualityFlag(
+                        severity="high",
+                        code="registration_unverified",
+                        message=(
+                            f"Registration-style claim in '{section.heading}' "
+                            "without confirmed document evidence"
+                        ),
+                        excerpt=body[:160],
+                    )
+                )
+
+        # Section cites document but provides no evidence refs — medium risk
+        if has_doc_source and not section.evidence and not evidence_ids:
+            flags.append(
+                QualityFlag(
+                    severity="medium",
+                    code="document_source_without_evidence",
+                    message=(
+                        f"Section '{section.heading}' lists document source "
+                        "but has no evidence references"
+                    ),
+                    excerpt=body[:160],
+                )
+            )
 
     if not draft.sections:
         flags.append(
