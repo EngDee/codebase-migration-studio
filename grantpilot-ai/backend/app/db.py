@@ -17,8 +17,19 @@ _worker_engine = None
 _worker_session_factory = None
 
 
+def reset_worker_session_factory() -> None:
+    """Drop cached worker engine/factory (e.g. before a new asyncio event loop)."""
+    global _worker_engine, _worker_session_factory
+    _worker_engine = None
+    _worker_session_factory = None
+
+
 def get_worker_session_factory():
-    """Session factory bound to GRANTPILOT_WORKER_DATABASE_URL (or dev fallback)."""
+    """Session factory bound to GRANTPILOT_WORKER_DATABASE_URL (or dev fallback).
+
+    Must be called from the same asyncio event loop that will use the sessions
+    when the worker DSN is a distinct async engine (PostgreSQL).
+    """
     global _worker_engine, _worker_session_factory
     if _worker_session_factory is not None:
         return _worker_session_factory

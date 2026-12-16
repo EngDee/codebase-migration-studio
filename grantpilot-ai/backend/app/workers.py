@@ -68,14 +68,30 @@ celery_app.conf.update(
 _LAST_WORKER_ACTIVITY: dict[str, str] = {}
 
 
-def _run_async(coro):
-    """Run coroutine from sync Celery tasks; safe when pytest-asyncio already has a loop."""
+def _run_async(coro_factory):
+    """Run an async entrypoint from sync Celery tasks.
+
+    ``coro_factory`` is a zero-arg callable that returns a coroutine. The
+    factory must be invoked on the event loop that will drive DB IO so async
+    engines (asyncpg) are not bound to a different loop.
+
+    When pytest-asyncio (or another host) already has a running loop, we
+    spin a fresh loop in a worker thread and clear the cached worker engine
+    so connections are created on that loop.
+    """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
+        return asyncio.run(coro_factory())
+
+    def _in_thread():
+        from app.db import reset_worker_session_factory
+
+        reset_worker_session_factory()
+        return asyncio.run(coro_factory())
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        return pool.submit(_in_thread).result()
 
 
 def _stamp_activity(kind: str) -> None:
@@ -121,7 +137,7 @@ def run_discovery(
             )
 
     try:
-        result = _run_async(_inner())
+        result = _run_async(_inner)
         _stamp_activity("discovery")
         return result
     except Exception as exc:  # noqa: BLE001
@@ -156,9 +172,8 @@ def send_communication(payload: dict | None = None) -> dict:
     from app.db import get_worker_session_factory
     from app.services.outbox import process_outbox_row
 
-    WorkerSession = get_worker_session_factory()
-
     async def _via_outbox():
+        WorkerSession = get_worker_session_factory()
         async with WorkerSession() as db:
             result = await process_outbox_row(
                 db, outbox_id, expected_organisation_id=organisation_id
@@ -166,7 +181,7 @@ def send_communication(payload: dict | None = None) -> dict:
             await db.commit()
             return result
 
-    result = _run_async(_via_outbox())
+    result = _run_async(_via_outbox)
     _stamp_activity("outbox")
     return result
 
@@ -181,9 +196,8 @@ def recover_outbox() -> dict:
         reclaim_stale_processing,
     )
 
-    WorkerSession = get_worker_session_factory()
-
     async def _recover():
+        WorkerSession = get_worker_session_factory()
         async with WorkerSession() as db:
             reclaimed = await reclaim_stale_processing(db)
             await db.commit()
@@ -208,7 +222,7 @@ def recover_outbox() -> dict:
             "results": results,
         }
 
-    out = _run_async(_recover())
+    out = _run_async(_recover)
     _stamp_activity("outbox_recovery")
     return out
 
