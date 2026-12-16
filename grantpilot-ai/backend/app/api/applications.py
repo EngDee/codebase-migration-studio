@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -17,7 +18,7 @@ from app.services.notifications import (
     notify_founder_approval_decided,
     notify_founder_approval_requested,
 )
-from app.services.opportunity_gate import assert_opportunity_usable, evaluate_opportunity
+from app.services.opportunity_gate import assert_opportunity_usable
 from app.services.outbox import build_final_funder_message
 from app.services.safety import assert_not_automated_portal_action
 from app.workflow import (
@@ -44,6 +45,9 @@ class ApplicationOut(BaseModel):
     eligibility_json: str | None = None
     draft_json: str | None = None
     quality_json: str | None = None
+    submission_reference: str | None = None
+    submission_notes: str | None = None
+    submitted_at: datetime | None = None
 
     class Config:
         from_attributes = True
@@ -64,6 +68,10 @@ class ApprovalDecideIn(BaseModel):
 
 class ExternalSubmitIn(BaseModel):
     note: str | None = None
+    submission_reference: str | None = Field(
+        default=None,
+        description="Funder portal confirmation / tracking number from human-led submit",
+    )
 
 
 def _gate_or_400(opp: FundingOpportunity, *, for_external_action: bool = False) -> None:
@@ -196,7 +204,6 @@ async def request_approval(
     opp = await db.get(FundingOpportunity, app.opportunity_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity missing")
-    # External actions never allow sample records
     for_ext = body.action in ("send_funder_email", "external_submit")
     _gate_or_400(opp, for_external_action=for_ext)
 
@@ -335,19 +342,25 @@ async def external_submit(
         action="external_submit",
     )
     await advance_application(db, app, "submitted")
+    app.submission_reference = (body.submission_reference or "").strip() or None
+    app.submission_notes = (body.note or "").strip() or None
+    app.submitted_at = datetime.now(timezone.utc)
     await write_audit(
         db,
         "application.external_submit",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"token={token.id};note={body.note or ''};portal_automation=false",
+        f"token={token.id};ref={app.submission_reference or ''};portal_automation=false",
     )
     await db.commit()
+    await db.refresh(app)
     return {
         "status": "submitted",
         "application_id": app.id,
         "approval_token_id": token.id,
         "approval_token_status": "consumed",
+        "submission_reference": app.submission_reference,
+        "submitted_at": app.submitted_at.isoformat() if app.submitted_at else None,
         "portal_automation": False,
         "detail": (
             "Recorded as submitted after founder approval token was consumed. "
