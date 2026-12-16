@@ -69,20 +69,7 @@ _LAST_WORKER_ACTIVITY: dict[str, str] = {}
 
 
 def _run_async(coro_factory):
-    """Run an async entrypoint from sync Celery tasks (Option B lifecycle).
-
-    ``coro_factory`` is a zero-arg callable that returns a coroutine. It must be
-    invoked on the event loop that drives DB IO so async engines (asyncpg) are
-    not bound to a different loop.
-
-    Each Celery task uses ``asyncio.run`` (a fresh event loop). After the
-    coroutine finishes we dispose any distinct worker engine so pooled
-    connections are not reused on a closed loop. The next task recreates the
-    engine via ``get_worker_session_factory()``.
-
-    When pytest-asyncio already has a running loop, work runs on a fresh loop
-    in a worker thread with the same dispose semantics.
-    """
+    """Run an async entrypoint from sync Celery tasks (Option B lifecycle)."""
 
     async def _with_dispose():
         from app.db import dispose_worker_engine
@@ -100,7 +87,6 @@ def _run_async(coro_factory):
     def _in_thread():
         from app.db import reset_worker_session_factory
 
-        # Ensure no pointer from the outer loop is reused on this thread's loop.
         reset_worker_session_factory()
         return asyncio.run(_with_dispose())
 
@@ -124,6 +110,7 @@ def run_discovery(
     live: bool | None = None,
     region: str | None = None,
     triggered_by: str | None = None,
+    scan_run_id: str | None = None,
 ) -> dict:
     force_fixtures = scheduled_discovery_must_use_fixtures()
     if force_fixtures:
@@ -133,6 +120,7 @@ def run_discovery(
         return {
             "status": "disabled",
             "mode": "live",
+            "scan_run_id": scan_run_id,
             "errors": ["GRANTPILOT_DISCOVERY_LIVE is not enabled"],
         }
 
@@ -148,6 +136,7 @@ def run_discovery(
                 live=False if use_fixtures else live,
                 region=region,
                 triggered_by=triggered_by or "celery",
+                scan_run_id=scan_run_id,
             )
 
     try:
@@ -160,10 +149,7 @@ def run_discovery(
 
 @celery_app.task(name="app.workers.send_communication")
 def send_communication(payload: dict | None = None) -> dict:
-    """Process funder email only via durable outbox (no direct SMTP fallback).
-
-    Uses the worker DB session factory (grantpilot_worker role under Postgres).
-    """
+    """Process funder email only via durable outbox (no direct SMTP fallback)."""
     payload = payload or {}
     action = payload.get("action") or "send_funder_email"
     try:
