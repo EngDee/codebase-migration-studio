@@ -175,14 +175,12 @@ async def test_proposal_evidence_survives_application_save_reload():
         )
         assert any(e.get("evidence_id") for e in draft["evidence_used"])
 
-        # Section-level evidence must be present on concept note
         concept = next(
             (s for s in draft["sections"] if s["heading"] == "Concept note"), None
         )
         assert concept is not None
         assert concept.get("evidence"), "expected section-level evidence on concept note"
 
-        # Save founder edits — section + global evidence must persist when claim remains
         sections = draft.get("sections") or []
         if sections:
             sections[0]["body"] = sections[0]["body"] + "\n[Founder note]"
@@ -219,7 +217,6 @@ async def test_proposal_evidence_survives_application_save_reload():
             for e in concept2["evidence"]
         )
 
-        # Strip registration claim from body — section evidence for that value must drop
         stripped = [
             {
                 "heading": s["heading"],
@@ -266,16 +263,6 @@ async def test_validate_evidence_rejects_fabricated_and_cross_org_ids():
         doc_id = up.json()["id"]
         facts = (await client.post(f"/api/v1/documents/{doc_id}/extract", headers=h)).json()
         reg = next(f for f in facts if f["fact_key"] == "registration_number")
-        # Pending fact must not validate
-        async with SessionLocal() as db:
-            from app.models import Organisation
-
-            org = (
-                await db.execute(
-                    __import__("sqlalchemy").select(Organisation).limit(1)
-                )
-            )
-            # Use API path: reject, then try validate
         pending_refs = [
             EvidenceRef(
                 kind="document_fact",
@@ -301,7 +288,6 @@ async def test_validate_evidence_rejects_fabricated_and_cross_org_ids():
             assert len(ok) == 1
             assert ok[0].evidence_id == reg["id"]
 
-            # Fabricated id
             fake = [
                 EvidenceRef(
                     kind="document_fact",
@@ -313,7 +299,6 @@ async def test_validate_evidence_rejects_fabricated_and_cross_org_ids():
             ]
             assert await validate_evidence_refs(db, org_id, fake) == []
 
-            # Mismatched document_id
             mismatch = [
                 EvidenceRef(
                     kind="document_fact",
@@ -325,7 +310,6 @@ async def test_validate_evidence_rejects_fabricated_and_cross_org_ids():
             ]
             assert await validate_evidence_refs(db, org_id, mismatch) == []
 
-            # Cross-org: use another org id
             other = await validate_evidence_refs(db, "other-org-id", pending_refs)
             assert other == []
 
@@ -362,7 +346,7 @@ def test_quality_blocks_unsupported_currency_without_evidence():
         gaps_summary=[],
         evidence_used=[],
     )
-    review = review_draft(draft)
+    review = review_draft(draft, trusted_evidence_ids=set())
     assert review.approved_for_pending is False
     assert any(f.code == "currency_claim" for f in review.flags)
 
@@ -400,5 +384,6 @@ def test_quality_allows_currency_when_evidence_linked():
             )
         ],
     )
-    review = review_draft(draft)
+    review = review_draft(draft, trusted_evidence_ids={"fact-1"})
     assert not any(f.code == "currency_claim" and f.severity == "high" for f in review.flags)
+    assert review.approved_for_pending is True
