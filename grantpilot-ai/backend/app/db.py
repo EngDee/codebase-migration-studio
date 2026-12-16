@@ -10,45 +10,22 @@ settings = get_settings()
 engine = create_async_engine(settings.GRANTPILOT_DATABASE_URL, echo=False)
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-# Outbox Celery path — separate DSN / role (grantpilot_worker in Postgres).
-# Lazy init so import-time settings remain testable.
+# Lazy worker engine — separate role/DSN for outbox Celery tasks
 _worker_engine = None
-_WorkerSessionLocal = None
-
-
-def _ensure_worker_session_factory():
-    global _worker_engine, _WorkerSessionLocal
-    if _WorkerSessionLocal is not None:
-        return _WorkerSessionLocal
-    url = get_settings().worker_database_url()
-    _worker_engine = create_async_engine(url, echo=False)
-    _WorkerSessionLocal = async_sessionmaker(
-        _worker_engine, class_=AsyncSession, expire_on_commit=False
-    )
-    return _WorkerSessionLocal
+_worker_session_factory = None
 
 
 def get_worker_session_factory():
-    """Session factory bound to the worker DB role (not the API role)."""
-    return _ensure_worker_session_factory()
-
-
-class WorkerSessionLocal:
-    """Context-manager compatible proxy matching SessionLocal usage.
-
-    async with WorkerSessionLocal() as db:
-        ...
-    """
-
-    def __call__(self):
-        return get_worker_session_factory()()
-
-    def __getattr__(self, name):
-        return getattr(get_worker_session_factory(), name)
-
-
-# Module-level name used by workers (callable sessionmaker-like)
-WorkerSessionLocal = get_worker_session_factory  # type: ignore[misc,assignment]
+    """Session factory bound to GRANTPILOT_WORKER_DATABASE_URL (or dev fallback)."""
+    global _worker_engine, _worker_session_factory
+    if _worker_session_factory is not None:
+        return _worker_session_factory
+    url = get_settings().worker_database_url()
+    _worker_engine = create_async_engine(url, echo=False)
+    _worker_session_factory = async_sessionmaker(
+        _worker_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    return _worker_session_factory
 
 
 class Base(DeclarativeBase):
