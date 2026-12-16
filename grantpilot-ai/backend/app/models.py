@@ -182,6 +182,10 @@ class Application(Base):
     eligibility_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     draft_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     quality_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Human-led funder submit (no portal automation)
+    submission_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    submission_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
