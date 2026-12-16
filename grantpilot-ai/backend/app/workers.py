@@ -69,26 +69,40 @@ _LAST_WORKER_ACTIVITY: dict[str, str] = {}
 
 
 def _run_async(coro_factory):
-    """Run an async entrypoint from sync Celery tasks.
+    """Run an async entrypoint from sync Celery tasks (Option B lifecycle).
 
-    ``coro_factory`` is a zero-arg callable that returns a coroutine. The
-    factory must be invoked on the event loop that will drive DB IO so async
-    engines (asyncpg) are not bound to a different loop.
+    ``coro_factory`` is a zero-arg callable that returns a coroutine. It must be
+    invoked on the event loop that drives DB IO so async engines (asyncpg) are
+    not bound to a different loop.
 
-    When pytest-asyncio (or another host) already has a running loop, we
-    spin a fresh loop in a worker thread and clear the cached worker engine
-    so connections are created on that loop.
+    Each Celery task uses ``asyncio.run`` (a fresh event loop). After the
+    coroutine finishes we dispose any distinct worker engine so pooled
+    connections are not reused on a closed loop. The next task recreates the
+    engine via ``get_worker_session_factory()``.
+
+    When pytest-asyncio already has a running loop, work runs on a fresh loop
+    in a worker thread with the same dispose semantics.
     """
+
+    async def _with_dispose():
+        from app.db import dispose_worker_engine
+
+        try:
+            return await coro_factory()
+        finally:
+            await dispose_worker_engine()
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro_factory())
+        return asyncio.run(_with_dispose())
 
     def _in_thread():
         from app.db import reset_worker_session_factory
 
+        # Ensure no pointer from the outer loop is reused on this thread's loop.
         reset_worker_session_factory()
-        return asyncio.run(coro_factory())
+        return asyncio.run(_with_dispose())
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(_in_thread).result()
