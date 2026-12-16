@@ -33,6 +33,7 @@ def _fact_refs(confirmed_facts: list[dict[str, Any]] | None) -> list[EvidenceRef
         refs.append(
             EvidenceRef(
                 kind="document_fact",
+                evidence_id=f.get("id") or f.get("fact_id") or f.get("evidence_id"),
                 document_id=f.get("document_id"),
                 fact_key=f.get("fact_key"),
                 fact_value=str(f.get("fact_value"))[:500],
@@ -45,9 +46,7 @@ def _fact_refs(confirmed_facts: list[dict[str, Any]] | None) -> list[EvidenceRef
     return refs
 
 
-def _facts_by_key(
-    refs: list[EvidenceRef], key: str
-) -> list[EvidenceRef]:
+def _facts_by_key(refs: list[EvidenceRef], key: str) -> list[EvidenceRef]:
     return [r for r in refs if (r.fact_key or "") == key]
 
 
@@ -64,7 +63,6 @@ def draft_proposal(
     sections: list[ProposalSection] = []
     all_refs = _fact_refs(confirmed_facts)
 
-    # Concept note
     concept_bits = [f"Applicant: {profile.company_name}.", f"Opportunity: {opportunity.title}."]
     concept_evidence: list[EvidenceRef] = []
     if opportunity.funder:
@@ -75,9 +73,11 @@ def draft_proposal(
         gaps.append("Profile missing summary for concept note")
     reg_refs = _facts_by_key(all_refs, "registration_number")
     if reg_refs:
+        r0 = reg_refs[0]
+        eid = f" evidence_id={r0.evidence_id}" if r0.evidence_id else ""
         concept_bits.append(
-            f"Registration (founder-confirmed): {reg_refs[0].fact_value}"
-            + (f" [{reg_refs[0].page_ref}]" if reg_refs[0].page_ref else "")
+            f"Registration (founder-confirmed{eid}): {r0.fact_value}"
+            + (f" [{r0.page_ref}]" if r0.page_ref else "")
             + "."
         )
         concept_evidence.extend(reg_refs[:1])
@@ -91,7 +91,6 @@ def draft_proposal(
         )
     )
 
-    # Executive summary
     exec_bits = [f"{profile.company_name} seeks support under {opportunity.title}."]
     exec_evidence: list[EvidenceRef] = []
     if profile.country:
@@ -124,7 +123,6 @@ def draft_proposal(
         )
     )
 
-    # Problem statement
     if profile.summary and profile.summary.strip():
         sections.append(
             ProposalSection(
@@ -162,7 +160,6 @@ def draft_proposal(
     )
     gaps.append("Implementation methodology missing")
 
-    # Budget — only from confirmed financial figures
     fin_refs = _facts_by_key(all_refs, "financial_figure")
     if fin_refs:
         lines = [
@@ -171,7 +168,8 @@ def draft_proposal(
         for r in fin_refs[:5]:
             ref = r.page_ref or "unknown page"
             approx = " (approx)" if r.page_ref_approximate else ""
-            lines.append(f"- {r.fact_value} [{ref}{approx}]")
+            eid = f" evidence_id={r.evidence_id}" if r.evidence_id else ""
+            lines.append(f"- {r.fact_value} [{ref}{approx}]{eid}")
         sections.append(
             ProposalSection(
                 heading="Budget and budget justification",
@@ -198,7 +196,9 @@ def draft_proposal(
     partner_refs = _facts_by_key(all_refs, "partnership")
     if partner_refs:
         body = "Confirmed partnership mentions from documents:\n" + "\n".join(
-            f"- {r.fact_value}" for r in partner_refs[:5]
+            f"- {r.fact_value}"
+            + (f" (evidence_id={r.evidence_id})" if r.evidence_id else "")
+            for r in partner_refs[:5]
         )
         sections.append(
             ProposalSection(

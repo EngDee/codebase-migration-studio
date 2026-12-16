@@ -116,6 +116,9 @@ async def run_proposal(body: ProposalRequest, ctx: CurrentContext, db: DbSession
     )
     confirmed_facts = [
         {
+            "id": f.id,
+            "fact_id": f.id,
+            "evidence_id": f.id,
             "fact_key": f.fact_key,
             "fact_value": f.fact_value,
             "page_ref": f.page_ref,

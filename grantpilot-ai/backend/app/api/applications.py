@@ -110,6 +110,9 @@ async def _confirmed_facts(db, org_id: str) -> list[dict]:
     )
     return [
         {
+            "id": f.id,
+            "fact_id": f.id,
+            "evidence_id": f.id,
             "fact_key": f.fact_key,
             "fact_value": f.fact_value,
             "page_ref": f.page_ref,

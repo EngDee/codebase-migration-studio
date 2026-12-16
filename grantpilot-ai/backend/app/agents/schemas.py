@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -33,6 +33,10 @@ class EvidenceRef(BaseModel):
     """Traceable pointer to a confirmed fact or source field."""
 
     kind: Literal["document_fact", "profile", "opportunity"] = "document_fact"
+    evidence_id: str | None = Field(
+        default=None,
+        description="Stable id for the evidence row (e.g. document_facts.id)",
+    )
     document_id: str | None = None
     fact_key: str | None = None
     fact_value: str | None = None
