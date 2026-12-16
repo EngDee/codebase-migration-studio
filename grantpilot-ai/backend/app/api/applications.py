@@ -21,6 +21,7 @@ from app.models import (
     StartupProfile,
     User,
 )
+from app.services.evidence import filter_section_evidence_after_edit, validate_evidence_refs
 from app.services.model_service import generate_proposal
 from app.services.notifications import (
     notify_founder_approval_decided,
@@ -253,8 +254,9 @@ async def save_draft(
     ctx: CurrentContext,
     db: DbSession,
 ):
-    """Founder section-level edits; preserves mode label from prior generation."""
-    app = await get_org_application(db, application_id, ctx["organisation_id"])
+    """Founder section-level edits; preserve valid section evidence or drop unsupported refs."""
+    org_id = ctx["organisation_id"]
+    app = await get_org_application(db, application_id, org_id)
     if app.status not in ("draft", "eligibility", "pending_approval", "discovered"):
         raise HTTPException(status_code=400, detail="Draft is not editable in current status")
 
@@ -265,20 +267,40 @@ async def save_draft(
         except json.JSONDecodeError:
             prev = {}
 
+    prev_sections = prev.get("sections") or []
+    prev_by_heading: dict[str, dict] = {}
+    for ps in prev_sections:
+        if isinstance(ps, dict) and ps.get("heading"):
+            prev_by_heading[str(ps["heading"])] = ps
+
     sections = []
     for s in body.sections:
         sources = [x for x in s.sources_used if x in ("profile", "opportunity", "document")]
         if not sources:
             sources = ["profile", "opportunity"]
+        prev_s = prev_by_heading.get(s.heading) or {}
+        prev_body = prev_s.get("body") or ""
+        body_text = s.body[:12000]
+        preserved = filter_section_evidence_after_edit(
+            prev_s.get("evidence") if isinstance(prev_s.get("evidence"), list) else [],
+            body_text,
+            body_unchanged=(body_text == prev_body),
+        )
+        # Re-validate against confirmed org facts — drop fabricated / cross-org ids
+        validated_refs = await validate_evidence_refs(db, org_id, preserved)
         sections.append(
             {
                 "heading": s.heading[:200],
-                "body": s.body[:12000],
+                "body": body_text,
                 "sources_used": sources,
                 "gaps": s.gaps[:30],
-                "evidence": [],
+                "evidence": [r.model_dump() for r in validated_refs],
             }
         )
+
+    # Global evidence_used: keep only still-valid confirmed refs for this org
+    prev_global = prev.get("evidence_used") or []
+    valid_global = await validate_evidence_refs(db, org_id, prev_global)
 
     draft = {
         "opportunity_id": app.opportunity_id,
@@ -288,7 +310,8 @@ async def save_draft(
         "instrument_type": prev.get("instrument_type") or "other",
         "agent": "proposal_writer",
         "mode": prev.get("mode") or "deterministic",
-        "evidence_used": prev.get("evidence_used") or [],
+        "evidence_used": [r.model_dump() for r in valid_global],
+        "generation_meta": prev.get("generation_meta"),
         "edited_by_founder": True,
     }
     try:
@@ -306,7 +329,7 @@ async def save_draft(
             await advance_application(db, app, "draft")
 
     await write_audit(
-        db, "application.draft_edit", ctx["organisation_id"], ctx["user_id"], app.id
+        db, "application.draft_edit", org_id, ctx["user_id"], app.id
     )
     await db.commit()
     await db.refresh(app)
