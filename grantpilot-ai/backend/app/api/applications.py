@@ -9,11 +9,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.agents.eligibility import assess_eligibility_from_models
-from app.agents.proposal import draft_proposal
 from app.agents.quality import review_draft
-from app.agents.schemas import DocumentSnapshot, OpportunitySnapshot, ProfileSnapshot
+from app.agents.schemas import DocumentSnapshot, OpportunitySnapshot, ProfileSnapshot, ProposalDraft
 from app.deps import CurrentContext, DbSession, write_audit
-from app.models import Application, Document, FundingOpportunity, StartupProfile, User
+from app.models import (
+    Application,
+    ApprovalToken,
+    Document,
+    DocumentFact,
+    FundingOpportunity,
+    StartupProfile,
+    User,
+)
+from app.services.model_service import generate_proposal
 from app.services.notifications import (
     notify_founder_approval_decided,
     notify_founder_approval_requested,
@@ -74,11 +82,46 @@ class ExternalSubmitIn(BaseModel):
     )
 
 
+class DraftSectionEdit(BaseModel):
+    heading: str
+    body: str
+    sources_used: list[str] = Field(default_factory=lambda: ["profile", "opportunity"])
+    gaps: list[str] = Field(default_factory=list)
+
+
+class SaveDraftIn(BaseModel):
+    title: str | None = None
+    sections: list[DraftSectionEdit]
+
+
 def _gate_or_400(opp: FundingOpportunity, *, for_external_action: bool = False) -> None:
     try:
         assert_opportunity_usable(opp, for_external_action=for_external_action)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _confirmed_facts(db, org_id: str) -> list[dict]:
+    facts_result = await db.execute(
+        select(DocumentFact).where(
+            DocumentFact.organisation_id == org_id,
+            DocumentFact.status == "confirmed",
+        )
+    )
+    return [
+        {
+            "fact_key": f.fact_key,
+            "fact_value": f.fact_value,
+            "page_ref": f.page_ref,
+            "page_ref_approximate": bool(
+                f.page_ref and str(f.page_ref).startswith("approx_")
+            ),
+            "excerpt": f.excerpt,
+            "document_id": f.document_id,
+            "confirmed_by": f.confirmed_by,
+        }
+        for f in facts_result.scalars().all()
+    ]
 
 
 @router.get("", response_model=list[ApplicationOut])
@@ -138,9 +181,10 @@ async def run_eligibility_step(application_id: str, ctx: CurrentContext, db: DbS
 
 @router.post("/{application_id}/run-draft", response_model=ApplicationOut)
 async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession):
-    app = await get_org_application(db, application_id, ctx["organisation_id"])
+    org_id = ctx["organisation_id"]
+    app = await get_org_application(db, application_id, org_id)
     profile = await db.execute(
-        select(StartupProfile).where(StartupProfile.organisation_id == ctx["organisation_id"])
+        select(StartupProfile).where(StartupProfile.organisation_id == org_id)
     )
     prof = profile.scalar_one_or_none()
     if not prof:
@@ -149,10 +193,14 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity missing")
     _gate_or_400(opp)
-    docs = await db.execute(select(Document).where(Document.organisation_id == ctx["organisation_id"]))
-    doc_snaps = [DocumentSnapshot(filename=d.filename, category=d.category) for d in docs.scalars().all()]
+    docs = await db.execute(select(Document).where(Document.organisation_id == org_id))
+    doc_snaps = [
+        DocumentSnapshot(filename=d.filename, category=d.category)
+        for d in docs.scalars().all()
+    ]
+    confirmed = await _confirmed_facts(db, org_id)
 
-    draft = draft_proposal(
+    draft = await generate_proposal(
         ProfileSnapshot(
             company_name=prof.company_name,
             country=prof.country,
@@ -173,6 +221,7 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
             eligibility_text=opp.eligibility_text,
         ),
         doc_snaps,
+        confirmed_facts=confirmed,
     )
     quality = review_draft(draft)
     app.draft_json = draft.model_dump_json()
@@ -182,10 +231,155 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
         await advance_application(db, app, "draft")
     elif app.status == "eligibility":
         await advance_application(db, app, "draft")
-    await write_audit(db, "application.draft", ctx["organisation_id"], ctx["user_id"], app.id)
+    await write_audit(
+        db,
+        "application.draft",
+        org_id,
+        ctx["user_id"],
+        f"{app.id}:mode={draft.mode}:facts={len(confirmed)}",
+    )
     await db.commit()
     await db.refresh(app)
     return app
+
+
+@router.put("/{application_id}/draft", response_model=ApplicationOut)
+async def save_draft(
+    application_id: str,
+    body: SaveDraftIn,
+    ctx: CurrentContext,
+    db: DbSession,
+):
+    """Founder section-level edits; preserves mode label from prior generation."""
+    app = await get_org_application(db, application_id, ctx["organisation_id"])
+    if app.status not in ("draft", "eligibility", "pending_approval", "discovered"):
+        raise HTTPException(status_code=400, detail="Draft is not editable in current status")
+
+    prev: dict = {}
+    if app.draft_json:
+        try:
+            prev = json.loads(app.draft_json)
+        except json.JSONDecodeError:
+            prev = {}
+
+    sections = []
+    for s in body.sections:
+        sources = [x for x in s.sources_used if x in ("profile", "opportunity", "document")]
+        if not sources:
+            sources = ["profile", "opportunity"]
+        sections.append(
+            {
+                "heading": s.heading[:200],
+                "body": s.body[:12000],
+                "sources_used": sources,
+                "gaps": s.gaps[:30],
+                "evidence": [],
+            }
+        )
+
+    draft = {
+        "opportunity_id": app.opportunity_id,
+        "title": (body.title or prev.get("title") or "Draft")[:500],
+        "sections": sections,
+        "gaps_summary": prev.get("gaps_summary") or [],
+        "instrument_type": prev.get("instrument_type") or "other",
+        "agent": "proposal_writer",
+        "mode": prev.get("mode") or "deterministic",
+        "evidence_used": prev.get("evidence_used") or [],
+        "edited_by_founder": True,
+    }
+    try:
+        validated = ProposalDraft.model_validate(draft)
+        quality = review_draft(validated)
+        app.draft_json = validated.model_dump_json()
+        app.quality_json = quality.model_dump_json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid draft: {exc}") from exc
+
+    if app.status in ("discovered", "eligibility"):
+        if app.status == "discovered":
+            await advance_application(db, app, "eligibility")
+        if app.status == "eligibility":
+            await advance_application(db, app, "draft")
+
+    await write_audit(
+        db, "application.draft_edit", ctx["organisation_id"], ctx["user_id"], app.id
+    )
+    await db.commit()
+    await db.refresh(app)
+    return app
+
+
+@router.get("/{application_id}/approval-preview")
+async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSession):
+    """Founder-facing package before approve: opportunity, eligibility, draft, docs, warnings."""
+    org_id = ctx["organisation_id"]
+    app = await get_org_application(db, application_id, org_id)
+    opp = await db.get(FundingOpportunity, app.opportunity_id)
+    docs = list(
+        (
+            await db.execute(select(Document).where(Document.organisation_id == org_id))
+        ).scalars().all()
+    )
+    pending_tokens = list(
+        (
+            await db.execute(
+                select(ApprovalToken).where(
+                    ApprovalToken.application_id == application_id,
+                    ApprovalToken.organisation_id == org_id,
+                    ApprovalToken.status == "pending",
+                )
+            )
+        ).scalars().all()
+    )
+
+    eligibility = json.loads(app.eligibility_json) if app.eligibility_json else None
+    draft = json.loads(app.draft_json) if app.draft_json else None
+    quality = json.loads(app.quality_json) if app.quality_json else None
+
+    warnings: list[str] = []
+    if eligibility:
+        warnings.extend(eligibility.get("warnings") or [])
+        for c in eligibility.get("criteria") or []:
+            if c.get("status") == "unknown":
+                warnings.append(f"Unknown criterion: {c.get('label')}")
+    if quality and not quality.get("approved_for_pending", True):
+        warnings.append("Quality review blocked pending approval")
+    if draft:
+        for g in draft.get("gaps_summary") or []:
+            warnings.append(f"Draft gap: {g}")
+
+    return {
+        "application_id": app.id,
+        "status": app.status,
+        "opportunity": {
+            "id": opp.id if opp else app.opportunity_id,
+            "title": opp.title if opp else None,
+            "funder": opp.funder if opp else None,
+            "verification_status": opp.verification_status if opp else None,
+            "last_checked_at": opp.last_checked_at.isoformat() if opp and opp.last_checked_at else None,
+            "source_url": opp.source_url if opp else None,
+        },
+        "eligibility": eligibility,
+        "draft": draft,
+        "quality": quality,
+        "documents": [
+            {"id": d.id, "filename": d.filename, "category": d.category}
+            for d in docs
+        ],
+        "warnings": warnings,
+        "pending_approvals": [
+            {
+                "token": t.token,
+                "action": t.action,
+                "expires_at": t.expires_at.isoformat() if t.expires_at else None,
+            }
+            for t in pending_tokens
+        ],
+        "action_being_approved": (
+            pending_tokens[0].action if pending_tokens else "external_submit"
+        ),
+    }
 
 
 @router.post("/{application_id}/request-approval")

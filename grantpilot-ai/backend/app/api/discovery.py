@@ -11,7 +11,7 @@ from app.api.admin import require_platform_admin
 from app.deps import CurrentContext, DbSession, write_audit
 from app.discovery.adapters.network import REGIONAL_SOURCES
 from app.discovery.hunter import live_discovery_enabled
-from app.models import ScanRun
+from app.models import ScanRun, User
 
 router = APIRouter(prefix="/api/v1/discovery", tags=["discovery"])
 
@@ -33,15 +33,20 @@ async def _accept_and_dispatch(
     mode: str,
     region: str | None,
     triggered_by: str | None,
+    organisation_id: str | None,
     use_fixtures: bool,
     live: bool | None,
 ) -> dict:
     """Persist accepted ScanRun, then enqueue Celery (or inline in test)."""
+    detail = {}
+    if organisation_id:
+        detail["organisation_id"] = organisation_id
     run = ScanRun(
         mode=mode,
         region=region or "all",
         triggered_by=triggered_by,
         status="accepted",
+        detail_json=__import__("json").dumps(detail) if detail else None,
     )
     db.add(run)
     await db.flush()
@@ -51,8 +56,6 @@ async def _accept_and_dispatch(
     from app.workers import run_discovery
 
     if _inline_discovery():
-        # Still returns a durable job id; execution is not embedded in the HTTP handler
-        # beyond an intentional test/dev inline path after the accept commit.
         result = run_discovery(
             use_fixtures=use_fixtures,
             live=live,
@@ -69,21 +72,35 @@ async def _accept_and_dispatch(
             "worker_result": result,
         }
 
-    async_result = run_discovery.delay(
-        use_fixtures=use_fixtures,
-        live=live,
-        region=region,
-        triggered_by=triggered_by,
-        scan_run_id=job_id,
-    )
-    return {
-        "job_id": job_id,
-        "status": "accepted",
-        "mode": mode,
-        "region": region or "all",
-        "dispatch": "celery",
-        "celery_task_id": getattr(async_result, "id", None),
-    }
+    try:
+        async_result = run_discovery.delay(
+            use_fixtures=use_fixtures,
+            live=live,
+            region=region,
+            triggered_by=triggered_by,
+            scan_run_id=job_id,
+        )
+        return {
+            "job_id": job_id,
+            "status": "accepted",
+            "mode": mode,
+            "region": region or "all",
+            "dispatch": "celery",
+            "celery_task_id": getattr(async_result, "id", None),
+        }
+    except Exception as exc:
+        # Durable job remains accepted; mark dispatch failure in detail for recovery
+        run2 = await db.get(ScanRun, job_id)
+        if run2:
+            run2.status = "dispatch_failed"
+            run2.detail_json = __import__("json").dumps(
+                {**(detail or {}), "dispatch_error": str(exc)[:500]}
+            )
+            await db.commit()
+        raise HTTPException(
+            status_code=503,
+            detail=f"Job accepted ({job_id}) but dispatch failed; retry later",
+        ) from exc
 
 
 @router.post("/run")
@@ -94,6 +111,7 @@ async def trigger_discovery(ctx: CurrentContext, db: DbSession):
         mode="fixtures",
         region="all",
         triggered_by=ctx["user_id"],
+        organisation_id=ctx["organisation_id"],
         use_fixtures=True,
         live=False,
     )
@@ -122,6 +140,7 @@ async def trigger_live_discovery(body: LiveRunBody, ctx: CurrentContext, db: DbS
         mode="live",
         region=body.region,
         triggered_by=ctx["user_id"],
+        organisation_id=ctx.get("organisation_id"),
         use_fixtures=False,
         live=True,
     )
@@ -138,10 +157,17 @@ async def trigger_live_discovery(body: LiveRunBody, ctx: CurrentContext, db: DbS
 
 @router.get("/jobs/{job_id}")
 async def get_discovery_job(job_id: str, ctx: CurrentContext, db: DbSession):
-    """Poll durable ScanRun status (authenticated)."""
+    """Poll durable ScanRun — owner (triggered_by) or platform admin only."""
     run = await db.get(ScanRun, job_id)
     if not run:
         raise HTTPException(status_code=404, detail="Discovery job not found")
+
+    user = await db.get(User, ctx["user_id"])
+    is_admin = bool(user and user.is_platform_admin)
+    is_owner = run.triggered_by == ctx["user_id"]
+    if not (is_admin or is_owner):
+        raise HTTPException(status_code=404, detail="Discovery job not found")
+
     return {
         "job_id": run.id,
         "mode": run.mode,

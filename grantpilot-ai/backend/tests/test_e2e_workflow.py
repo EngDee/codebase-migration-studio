@@ -51,8 +51,8 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         scan = await client.post("/api/v1/discovery/run", headers=headers)
         assert scan.status_code == 200, scan.text
         body = scan.json()
-        assert body.get("status") == "ok"
-        assert body.get("mode") == "fixtures"
+        assert body.get("job_id"), body
+        assert body.get("status") in ("accepted", "ok")
 
         # Simulate human verification — sample cannot be used for funder email
         async with SessionLocal() as db:
