@@ -72,8 +72,9 @@ test.describe("Founder journey", () => {
     );
     await page.getByTestId("auth-submit").click();
     const regRes = await registerWait;
-    expect(regRes.status(), `register status body=${await regRes.text().catch(() => "")}`).toBe(200);
-    const regJson = await regRes.json();
+    const regBodyText = await regRes.text().catch(() => "");
+    expect(regRes.status(), `register status body=${regBodyText}`).toBe(200);
+    const regJson = JSON.parse(regBodyText) as { access_token?: string };
     expect(regJson.access_token, "JWT missing from register response").toBeTruthy();
 
     // Authenticated dashboard
@@ -110,13 +111,15 @@ test.describe("Founder journey", () => {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
     });
-    expect(seedRes.status, await seedRes.text()).toBe(200);
-    const seeded = await seedRes.json();
+    const seedText = await seedRes.text();
+    expect(seedRes.status, seedText).toBe(200);
+    const seeded = JSON.parse(seedText) as { id: string };
     expect(seeded.id).toBe("e2e-verified-climate-grant");
 
-    // Applications pipeline
+    // Applications pipeline — refresh so select includes seeded opportunity
     await page.getByRole("button", { name: "Applications" }).click();
     await expect(page.getByTestId("application-pipeline")).toBeVisible();
+    await page.getByRole("button", { name: /Refresh/i }).first().click();
 
     // Select seeded opportunity (option text contains title)
     await page.getByTestId("select-opportunity").selectOption({ value: "e2e-verified-climate-grant" });
