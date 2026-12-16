@@ -14,8 +14,9 @@ RISKY_PATTERNS = [
     (r"\bwe (will|have) (partnered|raised|impacted)\b", "unverified_verb_claim"),
 ]
 
+# Require number/no/# so checklist text like "registration certificate" does not match.
 REGISTRATION_CLAIM = re.compile(
-    r"(?i)\b(registration|certificate)\s*(number|no\.?|#)?\s*[:#]?\s*[A-Z0-9][A-Z0-9./-]{3,}",
+    r"(?i)\b(registration|certificate)\s*(number|no\.?|#)\s*[:#]?\s*[A-Z0-9][A-Z0-9./-]{3,}",
 )
 
 
@@ -73,7 +74,6 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
                     )
 
         if REGISTRATION_CLAIM.search(body) and not has_linked_evidence:
-            # Allow if the exact confirmed registration value appears in evidence_used
             body_l = body.lower()
             if not any(v and v in body_l for v in confirmed_values):
                 flags.append(
@@ -88,7 +88,7 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
                     )
                 )
 
-        # Section cites document but provides no evidence refs — medium risk
+        # Section cites document but provides no evidence refs — medium risk only
         if has_doc_source and not section.evidence and not evidence_ids:
             flags.append(
                 QualityFlag(
@@ -111,7 +111,6 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
             )
         )
 
-    # Many gaps → medium risk but still allow pending if no high flags
     if len(draft.gaps_summary) >= 3:
         flags.append(
             QualityFlag(
