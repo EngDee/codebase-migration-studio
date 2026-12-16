@@ -1,5 +1,4 @@
 from functools import lru_cache
-import os
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings
@@ -13,9 +12,14 @@ _INSECURE_JWT_DEFAULTS = frozenset(
     }
 )
 
+# Only these values may enable development endpoints without an extra seed flag.
+_DEV_ENDPOINT_ENVS = frozenset({"development", "test", "dev"})
+
 
 class Settings(BaseSettings):
-    GRANTPILOT_ENV: str = "development"  # development | test | production | staging
+    # Empty default is intentional: missing/malformed env must NOT enable dev routes.
+    # Explicitly set GRANTPILOT_ENV=development|test for local work and CI.
+    GRANTPILOT_ENV: str = ""
     # Explicit opt-in for E2E seed endpoints outside development/test (never production).
     GRANTPILOT_E2E_SEED: bool = False
     GRANTPILOT_JWT_SECRET: str = "dev-only-change-me"
@@ -75,9 +79,12 @@ class Settings(BaseSettings):
         env_file = ".env"
         case_sensitive = True
 
+    def normalized_env(self) -> str:
+        return (self.GRANTPILOT_ENV or "").strip().lower()
+
     @model_validator(mode="after")
     def fail_closed_in_production(self):
-        env = (self.GRANTPILOT_ENV or "development").lower()
+        env = self.normalized_env()
         if env == "production":
             if self.GRANTPILOT_JWT_SECRET in _INSECURE_JWT_DEFAULTS or len(self.GRANTPILOT_JWT_SECRET) < 32:
                 raise ValueError(
@@ -97,17 +104,24 @@ class Settings(BaseSettings):
         return self
 
     def is_dev_like(self) -> bool:
-        return (self.GRANTPILOT_ENV or "development").lower() in ("development", "test", "dev")
+        return self.normalized_env() in _DEV_ENDPOINT_ENVS
 
     def dev_endpoints_enabled(self) -> bool:
-        """Development/seed endpoints — fail closed outside explicit non-production envs."""
-        env = (self.GRANTPILOT_ENV or "development").lower()
+        """Development/seed endpoints — fail closed unless explicitly allowed.
+
+        - production: always False (E2E seed forced off by validator)
+        - development | test | dev: True
+        - staging: only when GRANTPILOT_E2E_SEED is True
+        - empty / unknown / malformed: False
+        """
+        env = self.normalized_env()
         if env == "production":
             return False
-        if env in ("development", "test", "dev"):
+        if env in _DEV_ENDPOINT_ENVS:
             return True
-        # staging / unknown: only with explicit Settings flag (not silent default)
-        return bool(self.GRANTPILOT_E2E_SEED)
+        if env == "staging":
+            return bool(self.GRANTPILOT_E2E_SEED)
+        return False
 
     def worker_database_url(self) -> str:
         """DSN for outbox Celery workers.
@@ -118,8 +132,7 @@ class Settings(BaseSettings):
         explicit = (self.GRANTPILOT_WORKER_DATABASE_URL or "").strip()
         if explicit:
             return explicit
-        env = (self.GRANTPILOT_ENV or "development").lower()
-        if env == "production":
+        if self.normalized_env() == "production":
             raise RuntimeError(
                 "GRANTPILOT_WORKER_DATABASE_URL is required in production for outbox workers"
             )
@@ -129,8 +142,7 @@ class Settings(BaseSettings):
         """Material for Fernet key derivation — never reuse JWT secret in production path."""
         if self.GRANTPILOT_SETTINGS_ENCRYPTION_KEY:
             return self.GRANTPILOT_SETTINGS_ENCRYPTION_KEY
-        env = (self.GRANTPILOT_ENV or "development").lower()
-        if env in ("development", "test"):
+        if self.is_dev_like():
             return f"dev-fallback::{self.GRANTPILOT_JWT_SECRET}"
         raise RuntimeError("GRANTPILOT_SETTINGS_ENCRYPTION_KEY is required")
 

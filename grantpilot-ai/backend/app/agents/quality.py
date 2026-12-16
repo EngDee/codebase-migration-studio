@@ -1,4 +1,9 @@
-"""Quality Officer — block drafts with high fabrication risk."""
+"""Quality Officer — block drafts with high fabrication risk.
+
+Section-level evidence only. Global evidence_used is an audit index, not proof
+for every section. Without trusted_evidence_ids (DB-validated), the review is
+advisory: client-supplied evidence IDs are not treated as verified.
+"""
 from __future__ import annotations
 
 import re
@@ -20,20 +25,24 @@ REGISTRATION_CLAIM = re.compile(
 )
 
 
-def review_draft(draft: ProposalDraft) -> QualityReview:
+def review_draft(
+    draft: ProposalDraft,
+    *,
+    trusted_evidence_ids: set[str] | frozenset[str] | None = None,
+) -> QualityReview:
+    """Review draft for fabrication risk.
+
+    Args:
+        draft: Proposal draft to review.
+        trusted_evidence_ids: When provided, only these evidence IDs (resolved to
+            confirmed DocumentFact rows for the authenticated org) count as
+            support. When None, the review is advisory: client-supplied evidence
+            IDs do not authorize pending approval for documentary claims.
+    """
     _ = QUALITY_SYSTEM
     flags: list[QualityFlag] = []
-
-    evidence_ids = {
-        e.evidence_id
-        for e in (draft.evidence_used or [])
-        if e.evidence_id and e.kind == "document_fact"
-    }
-    confirmed_values = {
-        (e.fact_value or "").strip().lower()
-        for e in (draft.evidence_used or [])
-        if e.kind == "document_fact" and e.fact_value
-    }
+    advisory = trusted_evidence_ids is None
+    trusted = frozenset(trusted_evidence_ids or ())
 
     for section in draft.sections:
         body = section.body or ""
@@ -51,12 +60,25 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
             )
 
         section_evidence_ids = {
-            e.evidence_id for e in (section.evidence or []) if e.evidence_id
+            e.evidence_id
+            for e in (section.evidence or [])
+            if e.evidence_id and e.kind == "document_fact"
         }
+        # Section-level only — never inherit global evidence_used from other sections.
+        if advisory:
+            has_linked_evidence = False
+        else:
+            has_linked_evidence = bool(section_evidence_ids & trusted)
+
+        section_confirmed_values = {
+            (e.fact_value or "").strip().lower()
+            for e in (section.evidence or [])
+            if e.kind == "document_fact"
+            and e.fact_value
+            and (advisory or (e.evidence_id in trusted))
+        }
+
         has_doc_source = "document" in section.sources_used
-        has_linked_evidence = bool(section_evidence_ids) or (
-            has_doc_source and bool(evidence_ids)
-        )
 
         for pattern, code in RISKY_PATTERNS:
             if re.search(pattern, body, re.I):
@@ -67,7 +89,7 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
                             code=code,
                             message=(
                                 f"Possible quantitative/unverified claim in '{section.heading}' "
-                                "without linked document evidence"
+                                "without linked section document evidence"
                             ),
                             excerpt=body[:160],
                         )
@@ -75,28 +97,28 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
 
         if REGISTRATION_CLAIM.search(body) and not has_linked_evidence:
             body_l = body.lower()
-            if not any(v and v in body_l for v in confirmed_values):
+            if not any(v and v in body_l for v in section_confirmed_values):
                 flags.append(
                     QualityFlag(
                         severity="high",
                         code="registration_unverified",
                         message=(
                             f"Registration-style claim in '{section.heading}' "
-                            "without confirmed document evidence"
+                            "without confirmed section document evidence"
                         ),
                         excerpt=body[:160],
                     )
                 )
 
-        # Section cites document but provides no evidence refs — medium risk only
-        if has_doc_source and not section.evidence and not evidence_ids:
+        # Section cites document but provides no section evidence refs — medium risk
+        if has_doc_source and not section_evidence_ids:
             flags.append(
                 QualityFlag(
                     severity="medium",
                     code="document_source_without_evidence",
                     message=(
                         f"Section '{section.heading}' lists document source "
-                        "but has no evidence references"
+                        "but has no section-level evidence references"
                     ),
                     excerpt=body[:160],
                 )
@@ -120,13 +142,28 @@ def review_draft(draft: ProposalDraft) -> QualityReview:
             )
         )
 
+    if advisory:
+        flags.append(
+            QualityFlag(
+                severity="medium",
+                code="advisory_unvalidated_evidence",
+                message=(
+                    "Quality review is advisory: evidence IDs were not validated "
+                    "against organisation document facts. Persist via application "
+                    "draft flow for authoritative pending-approval gating."
+                ),
+            )
+        )
+
     high = any(f.severity == "high" for f in flags)
     medium = any(f.severity == "medium" for f in flags)
     risk: str = "high" if high else "medium" if medium else "low"
 
     return QualityReview(
         opportunity_id=draft.opportunity_id,
-        approved_for_pending=not high,
+        # Authoritative pending approval only when trusted ids supplied and no high flags
+        approved_for_pending=not high and not advisory,
         risk_level=risk,  # type: ignore[arg-type]
         flags=flags,
+        mode="advisory" if advisory else "validated",
     )
