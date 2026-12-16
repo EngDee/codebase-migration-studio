@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, Bell, Bookmark, BriefcaseBusiness, CircleHelp,
   Compass, FileText, Globe2, LayoutDashboard, LogOut, Menu, Search,
-  Settings2, ShieldCheck, Sparkles, Target, UploadCloud, X, ChevronDown,
+  Settings2, ShieldCheck, Sparkles, Target, X, ChevronDown,
 } from "lucide-react";
 import {
   api,
@@ -17,6 +17,7 @@ import {
 import { AdminPanel } from "./AdminPanel";
 import { MatchesPanel } from "./MatchesPanel";
 import { ApplicationPipeline } from "./ApplicationPipeline";
+import { DocumentsPanel } from "./DocumentsPanel";
 
 type Tab = "Overview" | "Discover funding" | "Matches" | "My startup" | "Applications" | "Admin";
 
@@ -157,21 +158,6 @@ function App() {
     }
   }
 
-  async function onUpload(file: File | null) {
-    if (!file) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const doc = await api.uploadDocument(file, "other");
-      setDocuments((d) => [doc, ...d]);
-      setNotice(`Uploaded ${doc.filename}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   if (!authed) {
     return <AuthScreen onSuccess={onAuthSuccess} notice={notice} setNotice={setNotice} />;
   }
@@ -270,7 +256,7 @@ function App() {
           )}
 
           {tab === "My startup" && (
-            <section>
+            <section data-testid="my-startup">
               <div className="page-heading">
                 <div>
                   <div className="eyebrow">STARTUP PROFILE</div>
@@ -279,37 +265,26 @@ function App() {
                 </div>
                 <div className="profile-progress"><span>PROFILE</span><b>{profile ? "Saved" : "Draft"}</b></div>
               </div>
-              <form className="form-card" onSubmit={(e) => void saveProfile(e)}>
+              <form className="form-card" onSubmit={(e) => void saveProfile(e)} data-testid="profile-form">
                 <label>Startup or organisation name
-                  <input value={profileName} onChange={(e) => setProfileName(e.target.value)} required />
+                  <input value={profileName} onChange={(e) => setProfileName(e.target.value)} required data-testid="profile-name" />
                 </label>
                 <div className="form-grid">
-                  <label>Country<select value={country} onChange={(e) => setCountry(e.target.value)}>{["Kenya", "Uganda", "Tanzania", "Rwanda", "Nigeria", "South Africa", "Other"].map((c) => <option key={c}>{c}</option>)}</select></label>
-                  <label>Primary sector<select value={sector} onChange={(e) => setSector(e.target.value)}>{["Agriculture & food systems", "Climate & environment", "Technology", "Health", "Education", "Other"].map((s) => <option key={s}>{s}</option>)}</select></label>
+                  <label>Country<select value={country} onChange={(e) => setCountry(e.target.value)} data-testid="profile-country">{["Kenya", "Uganda", "Tanzania", "Rwanda", "Nigeria", "South Africa", "Other"].map((c) => <option key={c}>{c}</option>)}</select></label>
+                  <label>Primary sector<select value={sector} onChange={(e) => setSector(e.target.value)} data-testid="profile-sector">{["Agriculture & food systems", "Climate & environment", "Technology", "Health", "Education", "Other"].map((s) => <option key={s}>{s}</option>)}</select></label>
                   <label>Business stage<select value={stage} onChange={(e) => setStage(e.target.value)}>{["Idea / pre-seed", "Early stage", "Growth", "Established"].map((s) => <option key={s}>{s}</option>)}</select></label>
-                  <label>Short summary<input value={summary} onChange={(e) => setSummary(e.target.value)} /></label>
+                  <label>Short summary<input value={summary} onChange={(e) => setSummary(e.target.value)} data-testid="profile-summary" /></label>
                 </div>
                 <div className="form-actions">
                   <span>Tenant-scoped</span>
-                  <button className="primary-button" type="submit" disabled={busy}>Save profile</button>
+                  <button className="primary-button" type="submit" disabled={busy} data-testid="save-profile">Save profile</button>
                 </div>
               </form>
-              <div className="form-card" style={{ marginTop: 16 }}>
-                <label className="secondary-button" style={{ width: "fit-content" }}>
-                  <UploadCloud size={16} /> Upload file
-                  <input type="file" hidden onChange={(e) => void onUpload(e.target.files?.[0] || null)} />
-                </label>
-                <div className="opportunity-list" style={{ marginTop: 14 }}>
-                  {documents.map((d) => (
-                    <article className="opportunity-card" key={d.id}>
-                      <div className="opp-top">
-                        <div className="opp-icon"><FileText size={18} /></div>
-                        <div className="opp-title"><h3>{d.filename}</h3><p>{d.category}</p></div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </div>
+              <DocumentsPanel
+                onNotice={setNotice}
+                documents={documents}
+                onDocumentsChange={setDocuments}
+              />
             </section>
           )}
 
@@ -391,7 +366,7 @@ function AuthScreen({
   }
 
   return (
-    <div className="app-shell" style={{ display: "grid", placeItems: "center", padding: 24 }}>
+    <div className="app-shell" style={{ display: "grid", placeItems: "center", padding: 24 }} data-testid="auth-screen">
       <form className="form-card" style={{ width: "min(420px, 100%)" }} onSubmit={(e) => void submit(e)}>
         <div className="brand" style={{ paddingBottom: 16 }}>
           <div className="brand-mark" style={{ background: "#d9efe0", color: "#12392b" }}><Sparkles size={21} /></div>
@@ -399,19 +374,19 @@ function AuthScreen({
         </div>
         <p style={{ marginBottom: 16 }}>{notice}. Backend: {api.baseUrl}</p>
         {error && <div className="demo-warning" role="alert"><b>{error}</b></div>}
-        <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
-        <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} /></label>
+        <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required data-testid="auth-email" /></label>
+        <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="auth-password" /></label>
         {mode === "register" && (
           <>
-            <label>Organisation name<input value={orgName} onChange={(e) => setOrgName(e.target.value)} required /></label>
+            <label>Organisation name<input value={orgName} onChange={(e) => setOrgName(e.target.value)} required data-testid="auth-org" /></label>
             <label>Your name<input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label>
           </>
         )}
         <div className="form-actions">
-          <button type="button" className="secondary-button" onClick={() => setMode(mode === "login" ? "register" : "login")}>
+          <button type="button" className="secondary-button" data-testid="toggle-auth-mode" onClick={() => setMode(mode === "login" ? "register" : "login")}>
             {mode === "login" ? "Create account" : "Have an account?"}
           </button>
-          <button className="primary-button" type="submit" disabled={busy}>
+          <button className="primary-button" type="submit" disabled={busy} data-testid="auth-submit">
             {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Register"}
           </button>
         </div>
@@ -444,20 +419,14 @@ function Overview({
       </div>
       <div className="stats-grid">
         <div className="stat-card"><div className="stat-icon green"><Compass size={18} /></div><small>OPPORTUNITIES</small><strong>{oppCount}</strong></div>
-        <div className="stat-card"><div className="stat-icon blue"><Target size={18} /></div><small>PROFILE</small><strong>{hasProfile ? "Ready" : "—"}</strong></div>
-        <div className="stat-card"><div className="stat-icon amber"><FileText size={18} /></div><small>DOCUMENTS</small><strong>{docCount}</strong></div>
-        <div className="stat-card"><div className="stat-icon violet"><Bookmark size={18} /></div><small>SAVED</small><strong>{savedCount}</strong></div>
+        <div className="stat-card"><div className="stat-icon blue"><Target size={18} /></div><small>SAVED</small><strong>{savedCount}</strong></div>
+        <div className="stat-card"><div className="stat-icon amber"><BriefcaseBusiness size={18} /></div><small>PROFILE</small><strong>{hasProfile ? "Ready" : "Needed"}</strong></div>
+        <div className="stat-card"><div className="stat-icon purple"><FileText size={18} /></div><small>DOCUMENTS</small><strong>{docCount}</strong></div>
       </div>
-      <div className="action-row" style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 16 }}>
-        <button className="primary-button" type="button" onClick={() => setTab("Applications")}>
-          <FileText size={16} /> Application pipeline
-        </button>
-        <button className="secondary-button" type="button" onClick={() => setTab("Matches")}>
-          <Target size={16} /> View matches
-        </button>
-        <button className="secondary-button" type="button" onClick={() => setTab("Discover funding")}>
-          <Compass size={16} /> Discover funding
-        </button>
+      <div className="quick-actions" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 16 }}>
+        <button className="primary-button" type="button" onClick={() => setTab("My startup")}>Complete profile</button>
+        <button className="secondary-button" type="button" onClick={() => setTab("Discover funding")}>Discover funding</button>
+        <button className="secondary-button" type="button" onClick={() => setTab("Applications")}>Applications</button>
       </div>
     </section>
   );
