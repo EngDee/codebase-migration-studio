@@ -4,14 +4,18 @@ Revision ID: 20261215_0013
 Revises: 20261215_0012
 Create Date: 2026-12-15
 
-Design (Option B + narrow worker role):
-- Application role keeps FORCE RLS tenant_isolation via app.current_org_id.
-- Optional grantpilot_worker role (NOSUPERUSER, NOBYPASSRLS) receives a separate
-  policy allowing SELECT/UPDATE on email_outbox for dispatcher recovery only.
-- Application code still validates approval tokens, digests, and organisation match.
-- Never grant BYPASSRLS or superuser to workers.
+Privileges (grantpilot_worker — NOSUPERUSER, NOBYPASSRLS):
+- email_outbox: SELECT, UPDATE  (list/claim/status only; no INSERT — API enqueues)
+- applications: SELECT          (authorization checks)
+- approval_tokens: SELECT       (authorization checks; worker does not mutate tokens)
+- No grants on startup_profiles, documents, memberships, billing, etc.
 
-Role creation is operational (see RUNBOOK); migration is a no-op if role missing.
+FORCE RLS remains on email_outbox. Application role keeps tenant_isolation.
+Worker gets policy worker_outbox_dispatch (USING true) so recovery can scan
+pending rows without a tenant GUC; process_outbox_row still validates token,
+application status, digest, and organisation match in application code.
+
+Role creation is operational; migration is a no-op if role is missing.
 """
 from typing import Sequence, Union
 
@@ -28,7 +32,6 @@ def upgrade() -> None:
     if bind.dialect.name != "postgresql":
         return
 
-    # Policy applies only when role exists; CREATE ROLE is ops-owned
     op.execute(
         """
         DO $$
@@ -42,10 +45,15 @@ def upgrade() -> None:
               USING (true)
               WITH CHECK (true)
             $p$;
-            EXECUTE 'GRANT SELECT, INSERT, UPDATE ON email_outbox TO grantpilot_worker';
+            -- Minimal privileges only (no INSERT on outbox; no token mutation)
+            EXECUTE 'GRANT SELECT, UPDATE ON email_outbox TO grantpilot_worker';
             EXECUTE 'GRANT SELECT ON applications TO grantpilot_worker';
-            EXECUTE 'GRANT SELECT, UPDATE ON approval_tokens TO grantpilot_worker';
-            EXECUTE 'GRANT SELECT, INSERT ON audit_events TO grantpilot_worker';
+            EXECUTE 'GRANT SELECT ON approval_tokens TO grantpilot_worker';
+            -- Explicitly ensure no broad defaults linger if re-run after older grants
+            EXECUTE 'REVOKE INSERT, DELETE ON email_outbox FROM grantpilot_worker';
+            EXECUTE 'REVOKE ALL ON audit_events FROM grantpilot_worker';
+            EXECUTE 'REVOKE UPDATE, INSERT, DELETE ON approval_tokens FROM grantpilot_worker';
+            EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON applications FROM grantpilot_worker';
           END IF;
         END
         $$;
