@@ -60,6 +60,49 @@ export type ApplicationRecord = {
   eligibility_json: string | null;
   draft_json: string | null;
   quality_json: string | null;
+  submission_reference?: string | null;
+  submission_notes?: string | null;
+  submitted_at?: string | null;
+};
+
+export type DocumentFact = {
+  id: string;
+  organisation_id: string;
+  document_id: string;
+  fact_key: string;
+  fact_value: string;
+  page_ref: string | null;
+  excerpt: string | null;
+  confidence: number;
+  status: string;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  extractor_version: string;
+};
+
+export type ApprovalPreview = {
+  application_id: string;
+  status: string;
+  opportunity: {
+    id: string;
+    title: string | null;
+    funder: string | null;
+    verification_status: string | null;
+    last_checked_at: string | null;
+    source_url: string | null;
+  };
+  eligibility: unknown;
+  draft: {
+    title?: string;
+    mode?: string;
+    sections?: { heading: string; body: string; gaps?: string[]; evidence?: unknown[] }[];
+    gaps_summary?: string[];
+  } | null;
+  quality: unknown;
+  documents: { id: string; filename: string; category: string }[];
+  warnings: string[];
+  pending_approvals: { token: string; action: string; expires_at: string | null }[];
+  action_being_approved: string;
 };
 
 export type SavedOpportunity = {
@@ -216,6 +259,19 @@ export const api = {
     request(`/api/v1/applications/${application_id}/run-draft`, {
       method: "POST",
     }) as Promise<ApplicationRecord>,
+  saveApplicationDraft: (
+    application_id: string,
+    body: {
+      title?: string;
+      sections: { heading: string; body: string; sources_used?: string[]; gaps?: string[] }[];
+    },
+  ) =>
+    request(`/api/v1/applications/${application_id}/draft`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }) as Promise<ApplicationRecord>,
+  approvalPreview: (application_id: string) =>
+    request(`/api/v1/applications/${application_id}/approval-preview`) as Promise<ApprovalPreview>,
   requestApplicationApproval: (application_id: string, action = "external_submit") =>
     request(`/api/v1/applications/${application_id}/request-approval`, {
       method: "POST",
@@ -232,11 +288,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ token: tokenValue, decide }),
     }) as Promise<{ token_status: string; application_id: string; application_status: string | null }>,
-  externalSubmitApplication: (application_id: string, note?: string) =>
+  externalSubmitApplication: (
+    application_id: string,
+    note?: string,
+    submission_reference?: string,
+  ) =>
     request(`/api/v1/applications/${application_id}/external-submit`, {
       method: "POST",
-      body: JSON.stringify({ note }),
-    }) as Promise<{ status: string; application_id: string; detail: string }>,
+      body: JSON.stringify({ note, submission_reference }),
+    }) as Promise<{
+      status: string;
+      application_id: string;
+      detail: string;
+      submission_reference?: string | null;
+    }>,
   listSaved: () => request("/api/v1/saved-opportunities") as Promise<SavedOpportunity[]>,
   saveOpportunity: (opportunity_id: string, status = "saved", notes?: string) =>
     request("/api/v1/saved-opportunities", {
@@ -252,6 +317,17 @@ export const api = {
     form.append("category", category);
     return request("/api/v1/documents", { method: "POST", body: form }) as Promise<DocumentMeta>;
   },
+  extractDocumentFacts: (documentId: string) =>
+    request(`/api/v1/documents/${documentId}/extract`, { method: "POST" }) as Promise<DocumentFact[]>,
+  listDocumentFacts: (documentId: string) =>
+    request(`/api/v1/documents/${documentId}/facts`) as Promise<DocumentFact[]>,
+  confirmDocumentFact: (factId: string, status: "confirmed" | "rejected") =>
+    request(`/api/v1/documents/facts/${factId}/confirm`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    }) as Promise<DocumentFact>,
+  listConfirmedFacts: () =>
+    request("/api/v1/documents/facts/confirmed") as Promise<DocumentFact[]>,
   downloadUrl: (documentId: string) => `${API_BASE}/api/v1/documents/${documentId}/download`,
   adminSettings: () =>
     request("/api/v1/admin/settings") as Promise<{ settings: AdminSetting[]; catalog_size: number }>,
@@ -270,6 +346,7 @@ export const api = {
   discoverySources: () =>
     request("/api/v1/discovery/sources") as Promise<{ live_enabled: boolean; sources: NetworkSource[] }>,
   runDiscoveryFixtures: () => request("/api/v1/discovery/run", { method: "POST" }),
+  getDiscoveryJob: (jobId: string) => request(`/api/v1/discovery/jobs/${jobId}`),
   runDiscoveryLive: (region = "all") =>
     request("/api/v1/discovery/run-live", {
       method: "POST",
