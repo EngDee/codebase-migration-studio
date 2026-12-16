@@ -3,8 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.agents.eligibility import assess_eligibility, assess_eligibility_from_models
-from app.agents.proposal import draft_proposal
+from app.agents.eligibility import assess_eligibility_from_models
 from app.agents.quality import review_draft
 from app.agents.schemas import (
     DocumentSnapshot,
@@ -15,7 +14,8 @@ from app.agents.schemas import (
     QualityReview,
 )
 from app.deps import CurrentContext, DbSession, write_audit
-from app.models import Document, FundingOpportunity, StartupProfile
+from app.models import Document, DocumentFact, FundingOpportunity, StartupProfile
+from app.services.model_service import generate_proposal
 from app.services.opportunity_gate import assert_opportunity_usable
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
@@ -85,7 +85,6 @@ async def run_eligibility(body: OpportunityRequest, ctx: CurrentContext, db: DbS
     profile = await _load_profile(db, ctx["organisation_id"])
     opp = await _load_opportunity(db, body.opportunity_id)
     _gate_or_400(opp)
-    # Full handoff: structured fields + match rank
     result = assess_eligibility_from_models(profile, opp)
     await write_audit(
         db,
@@ -109,15 +108,40 @@ async def run_proposal(body: ProposalRequest, ctx: CurrentContext, db: DbSession
         DocumentSnapshot(filename=d.filename, category=d.category)
         for d in docs_result.scalars().all()
     ]
-    draft = draft_proposal(_profile_snap(profile), _opp_snap(opp), docs)
-    await write_audit(db, "agent.proposal", org_id, ctx["user_id"], opp.id)
+    facts_result = await db.execute(
+        select(DocumentFact).where(
+            DocumentFact.organisation_id == org_id,
+            DocumentFact.status == "confirmed",
+        )
+    )
+    confirmed_facts = [
+        {
+            "fact_key": f.fact_key,
+            "fact_value": f.fact_value,
+            "page_ref": f.page_ref,
+            "document_id": f.document_id,
+        }
+        for f in facts_result.scalars().all()
+    ]
+    draft = await generate_proposal(
+        _profile_snap(profile),
+        _opp_snap(opp),
+        docs,
+        confirmed_facts=confirmed_facts,
+    )
+    await write_audit(
+        db,
+        "agent.proposal",
+        org_id,
+        ctx["user_id"],
+        f"{opp.id}:mode={draft.mode}",
+    )
     await db.commit()
     return draft
 
 
 @router.post("/quality", response_model=QualityReview)
 async def run_quality(body: QualityRequest, ctx: CurrentContext, db: DbSession):
-    # Quality reviews a provided draft only; no opportunity load path.
     review = review_draft(body.draft)
     await write_audit(
         db,

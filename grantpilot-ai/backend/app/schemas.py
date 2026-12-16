@@ -82,3 +82,22 @@ class DocumentOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class DocumentFactOut(BaseModel):
+    id: str
+    organisation_id: str
+    document_id: str
+    fact_key: str
+    fact_value: str
+    page_ref: str | None = None
+    excerpt: str | None = None
+    confidence: float
+    status: str
+    confirmed_by: str | None = None
+    confirmed_at: datetime | None = None
+    extractor_version: str
+    created_at: datetime | None = None
+
+    class Config:
+        from_attributes = True

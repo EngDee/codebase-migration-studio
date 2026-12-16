@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     # Comma-separated emails bootstrapped as platform admins (optional)
     GRANTPILOT_PLATFORM_ADMIN_EMAILS: str = ""
 
+    # Optional LLM model service (OpenAI-compatible). Disabled by default.
+    GRANTPILOT_LLM_ENABLED: bool = False
+    GRANTPILOT_LLM_API_KEY: str | None = None
+    GRANTPILOT_LLM_BASE_URL: str | None = None
+    GRANTPILOT_LLM_MODEL: str = "gpt-4o-mini"
+
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
