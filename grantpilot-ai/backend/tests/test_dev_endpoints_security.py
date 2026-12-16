@@ -1,14 +1,11 @@
-"""Dev/E2E endpoints must never be reachable under production configuration."""
-import os
-from pathlib import Path
-
+"""Dev/E2E endpoints must never be reachable under production or unset configuration."""
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from pydantic_settings import SettingsConfigDict
 
 from app.api import dev as dev_mod
-from app.config import Settings, get_settings, reload_settings
+from app.config import Settings, reload_settings
 from app.db import Base, engine, init_db
 from app.main import app
 
@@ -21,37 +18,63 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-def test_production_env_disables_dev_endpoints(monkeypatch):
-    monkeypatch.setenv("GRANTPILOT_ENV", "production")
-    monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
-    # Production validator requires secrets; supply them so Settings constructs.
+def _prod_secrets(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_JWT_SECRET", "x" * 32)
     monkeypatch.setenv("GRANTPILOT_SETTINGS_ENCRYPTION_KEY", "y" * 32)
     monkeypatch.setenv("GRANTPILOT_WORKER_DATABASE_URL", "postgresql://worker:pass@localhost/gp")
+
+
+def test_missing_env_disables_dev_endpoints(monkeypatch):
+    monkeypatch.delenv("GRANTPILOT_ENV", raising=False)
+    monkeypatch.delenv("GRANTPILOT_E2E_SEED", raising=False)
+    settings = reload_settings()
+    assert settings.normalized_env() == ""
+    assert settings.dev_endpoints_enabled() is False
     assert dev_mod._dev_endpoints_enabled() is False
 
 
-def test_test_env_allows_dev_endpoints(monkeypatch):
+def test_empty_env_disables_dev_endpoints(monkeypatch):
+    monkeypatch.setenv("GRANTPILOT_ENV", "")
+    monkeypatch.delenv("GRANTPILOT_E2E_SEED", raising=False)
+    assert reload_settings().dev_endpoints_enabled() is False
+    assert dev_mod._dev_endpoints_enabled() is False
+
+
+def test_unknown_env_disables_dev_endpoints(monkeypatch):
+    monkeypatch.setenv("GRANTPILOT_ENV", "whatever")
+    monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
+    # Unknown env: seed flag must not open the door
+    assert reload_settings().dev_endpoints_enabled() is False
+    assert dev_mod._dev_endpoints_enabled() is False
+
+
+def test_explicit_development_enables(monkeypatch):
+    monkeypatch.setenv("GRANTPILOT_ENV", "development")
+    monkeypatch.delenv("GRANTPILOT_E2E_SEED", raising=False)
+    assert reload_settings().dev_endpoints_enabled() is True
+    assert dev_mod._dev_endpoints_enabled() is True
+
+
+def test_explicit_test_enables(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_ENV", "test")
     monkeypatch.delenv("GRANTPILOT_E2E_SEED", raising=False)
+    assert reload_settings().dev_endpoints_enabled() is True
     assert dev_mod._dev_endpoints_enabled() is True
 
 
 def test_staging_requires_explicit_seed_flag(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_ENV", "staging")
     monkeypatch.delenv("GRANTPILOT_E2E_SEED", raising=False)
-    assert dev_mod._dev_endpoints_enabled() is False
+    assert reload_settings().dev_endpoints_enabled() is False
     monkeypatch.setenv("GRANTPILOT_E2E_SEED", "1")
-    assert dev_mod._dev_endpoints_enabled() is True
+    assert reload_settings().dev_endpoints_enabled() is True
 
 
-def test_missing_env_defaults_to_development_not_production(monkeypatch):
-    monkeypatch.delenv("GRANTPILOT_ENV", raising=False)
-    monkeypatch.delenv("GRANTPILOT_E2E_SEED", raising=False)
-    settings = reload_settings()
-    # Default is development — never production by omission
-    assert (settings.GRANTPILOT_ENV or "development").lower() != "production"
-    assert settings.dev_endpoints_enabled() is True
+def test_production_env_disables_dev_endpoints(monkeypatch):
+    monkeypatch.setenv("GRANTPILOT_ENV", "production")
+    monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
+    _prod_secrets(monkeypatch)
+    assert dev_mod._dev_endpoints_enabled() is False
 
 
 def test_production_from_settings_object_without_os_environ_leak(tmp_path, monkeypatch):
@@ -70,7 +93,6 @@ def test_production_from_settings_object_without_os_environ_leak(tmp_path, monke
         + "\n",
         encoding="utf-8",
     )
-    # Ensure process env does not carry production (tests isolation)
     for key in (
         "GRANTPILOT_ENV",
         "GRANTPILOT_E2E_SEED",
@@ -86,16 +108,14 @@ def test_production_from_settings_object_without_os_environ_leak(tmp_path, monke
     loaded = FileSettings()  # type: ignore[call-arg]
     assert loaded.GRANTPILOT_ENV.lower() == "production"
     assert loaded.dev_endpoints_enabled() is False
-    assert loaded.GRANTPILOT_E2E_SEED is False  # forced off in production validator
+    assert loaded.GRANTPILOT_E2E_SEED is False
 
 
 @pytest.mark.asyncio
 async def test_seed_endpoint_404_when_production(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_ENV", "production")
     monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
-    monkeypatch.setenv("GRANTPILOT_JWT_SECRET", "x" * 32)
-    monkeypatch.setenv("GRANTPILOT_SETTINGS_ENCRYPTION_KEY", "y" * 32)
-    monkeypatch.setenv("GRANTPILOT_WORKER_DATABASE_URL", "postgresql://worker:pass@localhost/gp")
+    _prod_secrets(monkeypatch)
     reload_settings()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -113,7 +133,6 @@ async def test_seed_endpoint_404_when_production(monkeypatch):
             "/api/v1/dev/seed-e2e-opportunity",
             headers={"Authorization": f"Bearer {token}"},
         )
-        # Either router not registered (404) or endpoint gate (404)
         assert seed.status_code == 404
 
 
@@ -138,7 +157,6 @@ async def test_seed_endpoint_ok_in_test(monkeypatch):
             "/api/v1/dev/seed-e2e-opportunity",
             headers={"Authorization": f"Bearer {token}"},
         )
-        # Router may be missing if process started under production; re-check gate function
         if seed.status_code == 404 and not dev_mod._dev_endpoints_enabled():
             pytest.skip("dev router not mounted in this process; gate unit-tested")
         assert seed.status_code == 200, seed.text
@@ -154,5 +172,4 @@ async def test_seed_requires_auth(monkeypatch):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         seed = await client.post("/api/v1/dev/seed-e2e-opportunity")
-        # 401 if mounted; 404 if not registered — both acceptable for unauthenticated
         assert seed.status_code in (401, 404)
