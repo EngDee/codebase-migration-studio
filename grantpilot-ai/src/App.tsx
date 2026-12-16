@@ -163,7 +163,7 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-testid="app-shell">
       <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-mark"><Sparkles size={21} /></div>
@@ -214,7 +214,7 @@ function App() {
           )}
 
           {tab === "Discover funding" && (
-            <section>
+            <section data-testid="discover-funding">
               <div className="page-heading">
                 <div>
                   <div className="eyebrow">FUNDING INTELLIGENCE</div>
@@ -409,7 +409,7 @@ function Overview({
   docCount: number;
 }) {
   return (
-    <section>
+    <section data-testid="dashboard-overview">
       <div className="welcome-row">
         <div>
           <div className="eyebrow">YOUR FUNDING COMMAND CENTRE</div>
