@@ -21,9 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
 from app.services.outbox import (
     OUTBOX_DELIVERED,
-    OUTBOX_PENDING,
     OUTBOX_PERMANENT,
-    OUTBOX_PROCESSING,
     OUTBOX_RETRYABLE,
     build_final_funder_message,
     list_dispatch_candidates,
@@ -99,7 +97,7 @@ async def _seed_approved_outbox(seed_engine, *, org_id: str | None = None) -> di
     async with factory() as session:
         await session.execute(
             text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
-            {"id": org_id, "name": f"Worker Org {org_id[:8]}"}
+            {"id": org_id, "name": f"Worker Org {org_id[:8]}"},
         )
         await session.execute(
             text(
@@ -224,7 +222,6 @@ async def test_worker_lists_pending_across_tenants(seed_engine, worker_engine):
 
     factory = _factory(worker_engine)
     async with factory() as session:
-        # No tenant GUC — worker policy allows scan of pending rows
         cands = await list_dispatch_candidates(session)
         ids = {c[0] for c in cands}
         assert a["outbox_id"] in ids
@@ -234,10 +231,8 @@ async def test_worker_lists_pending_across_tenants(seed_engine, worker_engine):
 @pytest.mark.asyncio
 async def test_worker_processes_valid_row_once(seed_engine, monkeypatch):
     clear_dry_run_outbox()
-    # Point worker factory at real worker URL for this process
     monkeypatch.setenv("GRANTPILOT_WORKER_DATABASE_URL", WORKER_URL)
     monkeypatch.setenv("GRANTPILOT_ENV", "test")
-    # Reset cached settings / engines
     from app.config import get_settings
     from app import db as dbmod
 
@@ -283,7 +278,6 @@ async def test_recovery_after_commit_without_dispatch_postgres(seed_engine, monk
     dbmod._worker_session_factory = None
 
     seeded = await _seed_approved_outbox(seed_engine)
-    # No send_communication — simulate lost dispatch
     out = recover_outbox()
     assert out["status"] == "ok"
     assert out["candidates"] >= 1
@@ -299,7 +293,6 @@ async def test_recovery_after_commit_without_dispatch_postgres(seed_engine, monk
         ).scalar()
         assert status == OUTBOX_DELIVERED
 
-    # Second recovery must not resend
     before = len(get_dry_run_outbox())
     recover_outbox()
     assert len(get_dry_run_outbox()) == before
@@ -330,8 +323,8 @@ async def test_worker_cannot_bypass_missing_approval(seed_engine, worker_engine)
     clear_dry_run_outbox()
     outbox_id = str(uuid.uuid4())
     org_id = str(uuid.uuid4())
-    factory_seed = _factory(seed_engine)
-    async with factory_seed as session:
+    factory = _factory(seed_engine)
+    async with factory() as session:
         await session.execute(
             text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
             {"id": org_id, "name": "No Token Org"},
@@ -359,8 +352,8 @@ async def test_worker_cannot_bypass_missing_approval(seed_engine, worker_engine)
         )
         await session.commit()
 
-    factory = _factory(worker_engine)
-    async with factory() as session:
+    wfactory = _factory(worker_engine)
+    async with wfactory() as session:
         result = await process_outbox_row(
             session, outbox_id, expected_organisation_id=org_id
         )
@@ -388,8 +381,8 @@ async def test_worker_cannot_write_unrelated_tenant_tables(worker_engine):
 @pytest.mark.asyncio
 async def test_stale_processing_reclaim_on_postgres(seed_engine, worker_engine):
     seeded = await _seed_approved_outbox(seed_engine)
-    factory_seed = _factory(seed_engine)
-    async with factory_seed as session:
+    factory = _factory(seed_engine)
+    async with factory() as session:
         await session.execute(
             text(
                 "UPDATE email_outbox SET status = 'processing', updated_at = :ts "
@@ -402,8 +395,8 @@ async def test_stale_processing_reclaim_on_postgres(seed_engine, worker_engine):
         )
         await session.commit()
 
-    factory = _factory(worker_engine)
-    async with factory() as session:
+    wfactory = _factory(worker_engine)
+    async with wfactory() as session:
         n = await reclaim_stale_processing(session)
         await session.commit()
         assert n >= 1
