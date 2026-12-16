@@ -160,10 +160,15 @@ test.describe("Founder journey", () => {
     await expect(page.getByText(/Approval approved/i)).toBeVisible({ timeout: 15_000 });
 
     await page.getByTestId("submission-reference").fill("GRANT-E2E-REF-42");
+    const submitWait = page.waitForResponse(
+      (r) => r.url().includes("/external-submit") && r.request().method() === "POST",
+      { timeout: 20_000 },
+    );
     await page.getByTestId("external-submit").click();
-    await expect(page.getByText(/Recorded as submitted|human-led|portal_automation/i)).toBeVisible({
-      timeout: 15_000,
-    });
+    const submitRes = await submitWait;
+    expect(submitRes.status(), await submitRes.text().catch(() => "")).toBe(200);
+    // Notice bar (avoid matching static "human-led" copy in the form)
+    await expect(page.locator(".notice")).toContainText(/Recorded as submitted/i, { timeout: 15_000 });
 
     await page.getByRole("button", { name: /Refresh/i }).first().click();
     await expect(page.locator("body")).toContainText("GRANT-E2E-REF-42");
