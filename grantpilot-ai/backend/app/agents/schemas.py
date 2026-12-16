@@ -80,6 +80,20 @@ class ProposalSection(BaseModel):
     evidence: list[EvidenceRef] = Field(default_factory=list)
 
 
+class GenerationMeta(BaseModel):
+    """Non-sensitive observability for proposal generation (no keys, no document bodies)."""
+
+    provider_host: str | None = None
+    model: str | None = None
+    latency_ms: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    estimated_cost_usd: float | None = None
+    fallback_reason: str | None = None
+    http_status: int | None = None
+
+
 class ProposalDraft(BaseModel):
     opportunity_id: str
     title: str
@@ -89,6 +103,7 @@ class ProposalDraft(BaseModel):
     agent: str = "proposal_writer"
     mode: str = "deterministic"
     evidence_used: list[EvidenceRef] = Field(default_factory=list)
+    generation_meta: GenerationMeta | None = None
 
 
 class QualityFlag(BaseModel):
