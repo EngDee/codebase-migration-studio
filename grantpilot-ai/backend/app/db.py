@@ -10,7 +10,9 @@ settings = get_settings()
 engine = create_async_engine(settings.GRANTPILOT_DATABASE_URL, echo=False)
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-# Lazy worker engine — separate role/DSN for outbox Celery tasks
+# Lazy worker engine — separate role/DSN for outbox Celery tasks under Postgres.
+# When the worker URL equals the app URL (SQLite tests / single-DSN dev), reuse
+# the same engine so in-memory schemas remain shared.
 _worker_engine = None
 _worker_session_factory = None
 
@@ -20,7 +22,17 @@ def get_worker_session_factory():
     global _worker_engine, _worker_session_factory
     if _worker_session_factory is not None:
         return _worker_session_factory
-    url = get_settings().worker_database_url()
+
+    cfg = get_settings()
+    url = cfg.worker_database_url()
+    app_url = cfg.GRANTPILOT_DATABASE_URL
+
+    if url == app_url:
+        # Same DSN (including sqlite+aiosqlite:///:memory:) — share engine/schema
+        _worker_engine = engine
+        _worker_session_factory = SessionLocal
+        return _worker_session_factory
+
     _worker_engine = create_async_engine(url, echo=False)
     _worker_session_factory = async_sessionmaker(
         _worker_engine, class_=AsyncSession, expire_on_commit=False
