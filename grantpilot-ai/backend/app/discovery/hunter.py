@@ -93,8 +93,13 @@ async def run_grant_hunter(
     live: bool | None = None,
     region: str | None = None,
     triggered_by: str | None = None,
+    scan_run_id: str | None = None,
 ) -> dict:
-    """Run discovery. CI: fixtures only. Live: require GRANTPILOT_DISCOVERY_LIVE."""
+    """Run discovery. CI: fixtures only. Live: require GRANTPILOT_DISCOVERY_LIVE.
+
+    When ``scan_run_id`` is provided (API accept path), resume that ScanRun
+    instead of creating a new row.
+    """
     created = updated = skipped = 0
     errors: list[str] = []
     batch_count = 0
@@ -103,21 +108,47 @@ async def run_grant_hunter(
 
     want_live = live if live is not None else (not use_fixtures)
     if want_live and not live_discovery_enabled():
+        if scan_run_id:
+            existing = await db.get(ScanRun, scan_run_id)
+            if existing:
+                existing.status = "failed"
+                existing.finished_at = datetime.now(timezone.utc)
+                existing.detail_json = json.dumps(
+                    {"errors": ["GRANTPILOT_DISCOVERY_LIVE is not enabled"]}
+                )
+                await db.commit()
         return {
             "status": "disabled",
             "mode": "live",
+            "scan_run_id": scan_run_id,
             "errors": ["Set GRANTPILOT_DISCOVERY_LIVE=true to enable allowlisted live fetches"],
         }
 
     mode = "live" if want_live else "fixtures"
-    run = ScanRun(
-        mode=mode,
-        region=region or "all",
-        triggered_by=triggered_by,
-        status="running",
-    )
-    db.add(run)
-    await db.flush()
+    if scan_run_id:
+        run = await db.get(ScanRun, scan_run_id)
+        if not run:
+            return {
+                "status": "failed",
+                "mode": mode,
+                "scan_run_id": scan_run_id,
+                "errors": [f"ScanRun {scan_run_id} not found"],
+            }
+        run.status = "running"
+        run.mode = mode
+        run.region = region or run.region or "all"
+        if triggered_by:
+            run.triggered_by = triggered_by
+        await db.flush()
+    else:
+        run = ScanRun(
+            mode=mode,
+            region=region or "all",
+            triggered_by=triggered_by,
+            status="running",
+        )
+        db.add(run)
+        await db.flush()
 
     await ensure_seed_sources(db)
     await sync_network_sources(db)
@@ -155,7 +186,6 @@ async def run_grant_hunter(
                 if item.insufficient_source:
                     skipped += 1
                     continue
-                # Fixtures: mark sample; prefer open_call when title suggests a call
                 if not getattr(item, "record_type", None) or item.record_type == "other":
                     if "call" in item.title.lower() or "grant" in item.title.lower():
                         item.record_type = "open_call"
@@ -174,9 +204,7 @@ async def run_grant_hunter(
             batch_count += 1
             detail.append({"source": name, "ok": True, "mode": "fixture", "candidates": len(items)})
     else:
-        # Authoritative scan targets = enabled DB rows only
         for src in db_sources:
-            # Skip pure fixture hosts in live mode
             if (src.host or "").lower() in ("example.org", "fixtures.grantpilot.local"):
                 continue
             if (src.access_method or "").lower() == "fixture":
