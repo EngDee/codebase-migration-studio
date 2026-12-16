@@ -1,7 +1,7 @@
 from functools import lru_cache
 import os
 
-from pydantic import field_validator, model_validator
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
 
 _INSECURE_JWT_DEFAULTS = frozenset(
@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     # Separate from JWT — used to encrypt Admin CMS secrets at rest
     GRANTPILOT_SETTINGS_ENCRYPTION_KEY: str | None = None
     GRANTPILOT_DATABASE_URL: str = "sqlite+aiosqlite:///:memory:"
+    # Celery outbox workers must use a NOSUPERUSER/NOBYPASSRLS role (grantpilot_worker).
+    # Required in production; dev/test may omit and fall back to GRANTPILOT_DATABASE_URL.
+    GRANTPILOT_WORKER_DATABASE_URL: str | None = None
     GRANTPILOT_CORS_ORIGINS: str = "http://localhost:5173"
     GRANTPILOT_STORAGE_ROOT: str = "./storage_data"
     GRANTPILOT_STORAGE_BACKEND: str = "local"
@@ -73,7 +76,28 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Production requires GRANTPILOT_SETTINGS_ENCRYPTION_KEY (>=32 chars), separate from JWT"
                 )
+            if not (self.GRANTPILOT_WORKER_DATABASE_URL or "").strip():
+                raise ValueError(
+                    "Production requires GRANTPILOT_WORKER_DATABASE_URL "
+                    "(NOSUPERUSER/NOBYPASSRLS grantpilot_worker role DSN)"
+                )
         return self
+
+    def worker_database_url(self) -> str:
+        """DSN for outbox Celery workers.
+
+        Production: must be GRANTPILOT_WORKER_DATABASE_URL (validated above).
+        Dev/test: fall back to GRANTPILOT_DATABASE_URL (e.g. SQLite in-memory).
+        """
+        explicit = (self.GRANTPILOT_WORKER_DATABASE_URL or "").strip()
+        if explicit:
+            return explicit
+        env = (self.GRANTPILOT_ENV or "development").lower()
+        if env == "production":
+            raise RuntimeError(
+                "GRANTPILOT_WORKER_DATABASE_URL is required in production for outbox workers"
+            )
+        return self.GRANTPILOT_DATABASE_URL
 
     def settings_encryption_material(self) -> str:
         """Material for Fernet key derivation — never reuse JWT secret in production path."""
@@ -81,7 +105,6 @@ class Settings(BaseSettings):
             return self.GRANTPILOT_SETTINGS_ENCRYPTION_KEY
         env = (self.GRANTPILOT_ENV or "development").lower()
         if env in ("development", "test"):
-            # Dev/test only fallback so local tooling works; production validator blocks missing key
             return f"dev-fallback::{self.GRANTPILOT_JWT_SECRET}"
         raise RuntimeError("GRANTPILOT_SETTINGS_ENCRYPTION_KEY is required")
 
