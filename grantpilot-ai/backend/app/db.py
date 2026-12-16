@@ -13,15 +13,39 @@ SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=
 # Lazy worker engine — separate role/DSN for outbox Celery tasks under Postgres.
 # When the worker URL equals the app URL (SQLite tests / single-DSN dev), reuse
 # the same engine so in-memory schemas remain shared.
+#
+# Lifecycle (Option B): Celery tasks run asyncio.run per invocation. The worker
+# engine must not retain asyncpg connections across event-loop lifetimes.
+# dispose_worker_engine() is called after each task's async work; the next task
+# recreates the engine on the new loop. Never dispose the shared app engine.
 _worker_engine = None
 _worker_session_factory = None
 
 
 def reset_worker_session_factory() -> None:
-    """Drop cached worker engine/factory (e.g. before a new asyncio event loop)."""
+    """Drop cached worker factory pointers without disposing connections.
+
+    Prefer dispose_worker_engine() when an event loop is available so pooled
+    connections are released. This sync helper is only for test setup that
+    cannot await, or when the engine was never opened.
+    """
     global _worker_engine, _worker_session_factory
     _worker_engine = None
     _worker_session_factory = None
+
+
+async def dispose_worker_engine() -> None:
+    """Dispose a distinct worker async engine and clear the session factory cache.
+
+    Safe to call repeatedly. Does not dispose the application engine when the
+    worker DSN is shared (SQLite / single-DSN dev).
+    """
+    global _worker_engine, _worker_session_factory
+    eng = _worker_engine
+    _worker_engine = None
+    _worker_session_factory = None
+    if eng is not None and eng is not engine:
+        await eng.dispose()
 
 
 def get_worker_session_factory():
