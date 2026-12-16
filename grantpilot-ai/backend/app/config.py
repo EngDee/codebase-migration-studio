@@ -15,7 +15,9 @@ _INSECURE_JWT_DEFAULTS = frozenset(
 
 
 class Settings(BaseSettings):
-    GRANTPILOT_ENV: str = "development"  # development | test | production
+    GRANTPILOT_ENV: str = "development"  # development | test | production | staging
+    # Explicit opt-in for E2E seed endpoints outside development/test (never production).
+    GRANTPILOT_E2E_SEED: bool = False
     GRANTPILOT_JWT_SECRET: str = "dev-only-change-me"
     # Separate from JWT — used to encrypt Admin CMS secrets at rest
     GRANTPILOT_SETTINGS_ENCRYPTION_KEY: str | None = None
@@ -90,7 +92,22 @@ class Settings(BaseSettings):
                     "Production requires GRANTPILOT_WORKER_DATABASE_URL "
                     "(NOSUPERUSER/NOBYPASSRLS grantpilot_worker role DSN)"
                 )
+            # Never allow E2E seed in production even if mis-set in env files.
+            object.__setattr__(self, "GRANTPILOT_E2E_SEED", False)
         return self
+
+    def is_dev_like(self) -> bool:
+        return (self.GRANTPILOT_ENV or "development").lower() in ("development", "test", "dev")
+
+    def dev_endpoints_enabled(self) -> bool:
+        """Development/seed endpoints — fail closed outside explicit non-production envs."""
+        env = (self.GRANTPILOT_ENV or "development").lower()
+        if env == "production":
+            return False
+        if env in ("development", "test", "dev"):
+            return True
+        # staging / unknown: only with explicit Settings flag (not silent default)
+        return bool(self.GRANTPILOT_E2E_SEED)
 
     def worker_database_url(self) -> str:
         """DSN for outbox Celery workers.
@@ -121,3 +138,9 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def reload_settings() -> Settings:
+    """Clear cache and reload Settings (tests / process env changes)."""
+    get_settings.cache_clear()
+    return get_settings()

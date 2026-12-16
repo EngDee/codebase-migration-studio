@@ -8,7 +8,6 @@ from app.api import (
     auth,
     billing,
     communications,
-    dev,
     discovery,
     documents,
     health,
@@ -18,6 +17,7 @@ from app.api import (
     saved,
     verification,
 )
+from app.config import get_settings
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -34,4 +34,11 @@ api_router.include_router(communications.router)
 api_router.include_router(billing.router)
 api_router.include_router(admin.router)
 api_router.include_router(verification.router)
-api_router.include_router(dev.router)
+
+# Dev/seed router: registered only when Settings allow (never production).
+# Endpoint itself also 404-gates so a mis-import cannot enable production seeds.
+_settings = get_settings()
+if _settings.dev_endpoints_enabled():
+    from app.api import dev
+
+    api_router.include_router(dev.router)

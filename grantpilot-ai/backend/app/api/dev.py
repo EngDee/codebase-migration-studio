@@ -1,11 +1,9 @@
 """Test/dev-only helpers — disabled outside development and test."""
 from __future__ import annotations
 
-import os
-
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import select
 
+from app.config import get_settings, reload_settings
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import FundingOpportunity
 
@@ -15,12 +13,13 @@ E2E_OPPORTUNITY_ID = "e2e-verified-climate-grant"
 
 
 def _dev_endpoints_enabled() -> bool:
-    env = (os.getenv("GRANTPILOT_ENV") or "development").lower()
-    if env == "production":
-        return False
-    if os.getenv("GRANTPILOT_E2E_SEED", "").lower() in ("1", "true", "yes"):
-        return True
-    return env in ("development", "test", "dev")
+    """Use central Settings only — never silently enable from missing env.
+
+    Reloads Settings so process env / .env changes in tests are visible even when
+    get_settings() was cached at import time.
+    """
+    settings = reload_settings()
+    return settings.dev_endpoints_enabled()
 
 
 @router.post("/seed-e2e-opportunity")
