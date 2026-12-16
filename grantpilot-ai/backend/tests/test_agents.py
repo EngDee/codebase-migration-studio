@@ -102,6 +102,7 @@ def test_quality_blocks_unsourced_money_claim():
 
 
 def test_quality_allows_gap_honest_draft():
+    """Without trusted evidence IDs, review is advisory and does not authorize pending."""
     draft = draft_proposal(
         ProfileSnapshot(company_name="Acme"),
         OpportunitySnapshot(
@@ -113,4 +114,39 @@ def test_quality_allows_gap_honest_draft():
         [],
     )
     review = review_draft(draft)
+    assert review.mode == "advisory"
+    assert review.approved_for_pending is False
+    # Honest [Gap] sections must not be treated as fabricated claims
+    fabrication_codes = {
+        "currency_claim",
+        "percent_claim",
+        "large_number_claim",
+        "unverified_verb_claim",
+        "registration_unverified",
+    }
+    assert not any(f.code in fabrication_codes for f in review.flags)
+
+
+def test_quality_gap_honest_draft_validated_empty_trust():
+    """Validated path with empty trusted set: gap-honest draft has no documentary claims."""
+    draft = draft_proposal(
+        ProfileSnapshot(company_name="Acme"),
+        OpportunitySnapshot(
+            id="o6b",
+            title="Call",
+            opportunity_type="grant",
+            summary="A reasonably long opportunity summary for cooperatives working on soil health and training.",
+        ),
+        [],
+    )
+    review = review_draft(draft, trusted_evidence_ids=set())
+    assert review.mode == "validated"
     assert review.approved_for_pending is True
+    fabrication_codes = {
+        "currency_claim",
+        "percent_claim",
+        "large_number_claim",
+        "unverified_verb_claim",
+        "registration_unverified",
+    }
+    assert not any(f.code in fabrication_codes for f in review.flags)
