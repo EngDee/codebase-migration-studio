@@ -103,7 +103,7 @@ class ProposalDraft(BaseModel):
     agent: str = "proposal_writer"
     mode: str = "deterministic"
     evidence_used: list[EvidenceRef] = Field(default_factory=list)
-    generation_meta: GenerationMeta | None = None None = None
+    generation_meta: GenerationMeta | None = None
 
 
 class QualityFlag(BaseModel):
