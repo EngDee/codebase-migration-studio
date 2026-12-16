@@ -11,9 +11,16 @@ Privileges (grantpilot_worker — NOSUPERUSER, NOBYPASSRLS):
 - No grants on startup_profiles, documents, memberships, billing, etc.
 
 FORCE RLS remains on email_outbox. Application role keeps tenant_isolation.
-Worker gets policy worker_outbox_dispatch (USING true) so recovery can scan
-pending rows without a tenant GUC; process_outbox_row still validates token,
-application status, digest, and organisation match in application code.
+
+Trust boundary (intentional):
+  Policy worker_outbox_dispatch grants grantpilot_worker USING (true) on
+  email_outbox so recovery can list/claim pending rows across tenants without
+  a tenant GUC. This is a deliberate exception to tenant_isolation. The worker
+  role is a trusted process identity (Celery outbox worker), not an end-user
+  credential. Cross-tenant *delivery* is still blocked in application code by
+  process_outbox_row (approval token, application status, content digest, and
+  organisation_id match). Do not expand grants beyond outbox + read-only auth
+  tables without a new security review.
 
 Role creation is operational; migration is a no-op if role is missing.
 """
