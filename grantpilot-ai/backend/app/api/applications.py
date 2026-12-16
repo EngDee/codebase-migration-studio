@@ -128,6 +128,18 @@ async def _confirmed_facts(db, org_id: str) -> list[dict]:
     ]
 
 
+def _trusted_ids_from_draft(draft: ProposalDraft) -> set[str]:
+    ids: set[str] = set()
+    for e in draft.evidence_used or []:
+        if e.evidence_id and e.kind == "document_fact":
+            ids.add(e.evidence_id)
+    for section in draft.sections:
+        for e in section.evidence or []:
+            if e.evidence_id and e.kind == "document_fact":
+                ids.add(e.evidence_id)
+    return ids
+
+
 @router.get("", response_model=list[ApplicationOut])
 async def list_applications(ctx: CurrentContext, db: DbSession):
     result = await db.execute(
@@ -227,7 +239,13 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
         doc_snaps,
         confirmed_facts=confirmed,
     )
-    quality = review_draft(draft)
+    # Revalidate any evidence ids against org confirmed facts before quality
+    validated = await validate_evidence_refs(db, org_id, draft.evidence_used or [])
+    draft.evidence_used = validated
+    for section in draft.sections:
+        section.evidence = await validate_evidence_refs(db, org_id, section.evidence or [])
+    trusted = _trusted_ids_from_draft(draft)
+    quality = review_draft(draft, trusted_evidence_ids=trusted)
     app.draft_json = draft.model_dump_json()
     app.quality_json = quality.model_dump_json()
     if app.status == "discovered":
@@ -316,7 +334,8 @@ async def save_draft(
     }
     try:
         validated = ProposalDraft.model_validate(draft)
-        quality = review_draft(validated)
+        trusted = _trusted_ids_from_draft(validated)
+        quality = review_draft(validated, trusted_evidence_ids=trusted)
         app.draft_json = validated.model_dump_json()
         app.quality_json = quality.model_dump_json()
     except Exception as exc:
