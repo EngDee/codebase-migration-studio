@@ -3,12 +3,15 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from pydantic_settings import SettingsConfigDict
+from starlette.routing import Route
 
 from app.api import dev as dev_mod
 from app.config import Settings, reload_settings
 from app.db import Base, engine, init_db
 from app.main import create_app
 from tests.auth_helpers import csrf_headers, register_session
+
+SEED_PATH = "/api/v1/dev/seed-e2e-opportunity"
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -32,17 +35,35 @@ def _prod_secrets(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_WORKER_DATABASE_URL", "postgresql://worker:pass@localhost/gp")
 
 
+def _has_seed_route(application) -> bool:
+    for route in application.routes:
+        path = getattr(route, "path", "") or ""
+        if path == SEED_PATH or path.endswith("/dev/seed-e2e-opportunity"):
+            return True
+        if isinstance(route, Route) and "seed-e2e-opportunity" in (path or ""):
+            return True
+    # Flatten OpenAPI paths when available (created lazily after first request in some versions)
+    try:
+        schema = application.openapi()
+        paths = schema.get("paths") or {}
+        if SEED_PATH in paths:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _production_app(monkeypatch, *, e2e_seed: str = "true"):
     """Build an application as if the process started under production."""
     monkeypatch.setenv("GRANTPILOT_ENV", "production")
     monkeypatch.setenv("GRANTPILOT_E2E_SEED", e2e_seed)
     _prod_secrets(monkeypatch)
     reload_settings()
+    settings = reload_settings()
+    assert settings.normalized_env() == "production"
+    assert settings.dev_endpoints_enabled() is False
     application = create_app()
-    assert application is not None
-    # Route must not be registered — not merely gated at request time.
-    paths = {getattr(r, "path", None) for r in application.routes}
-    assert "/api/v1/dev/seed-e2e-opportunity" not in paths
+    assert not _has_seed_route(application), "dev seed route must not be registered in production"
     return application
 
 
@@ -50,9 +71,10 @@ def _test_app(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_ENV", "test")
     monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
     reload_settings()
+    settings = reload_settings()
+    assert settings.dev_endpoints_enabled() is True
     application = create_app()
-    paths = {getattr(r, "path", None) for r in application.routes}
-    assert "/api/v1/dev/seed-e2e-opportunity" in paths
+    assert _has_seed_route(application), "dev seed route must be registered in test"
     return application
 
 
@@ -149,7 +171,7 @@ async def test_seed_endpoint_404_when_production(monkeypatch):
     transport = ASGITransport(app=application)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # Unauthenticated is enough: missing route must 404 before auth.
-        seed = await client.post("/api/v1/dev/seed-e2e-opportunity")
+        seed = await client.post(SEED_PATH)
         assert seed.status_code == 404, seed.text
 
 
@@ -159,7 +181,7 @@ async def test_seed_endpoint_absent_in_production_even_with_e2e_flag(monkeypatch
     transport = ASGITransport(app=application)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         seed = await client.post(
-            "/api/v1/dev/seed-e2e-opportunity",
+            SEED_PATH,
             headers={"Origin": "http://localhost:5173", "X-CSRF-Token": "unused"},
         )
         assert seed.status_code == 404
@@ -175,7 +197,7 @@ async def test_seed_endpoint_ok_in_test(monkeypatch):
         )
         headers = csrf_headers(data["csrf_token"])
         seed = await client.post(
-            "/api/v1/dev/seed-e2e-opportunity",
+            SEED_PATH,
             headers=headers,
         )
         assert seed.status_code == 200, seed.text
@@ -189,5 +211,5 @@ async def test_seed_requires_auth(monkeypatch):
     application = _test_app(monkeypatch)
     transport = ASGITransport(app=application)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        seed = await client.post("/api/v1/dev/seed-e2e-opportunity")
+        seed = await client.post(SEED_PATH)
         assert seed.status_code == 401
