@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from app.config import get_settings
 from app.db import Base, engine, init_db
 from app.main import app
+from tests.auth_helpers import auth_headers_for
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -83,16 +84,7 @@ async def test_stripe_webhook_idempotent():
 async def test_checkout_and_health_dry_run():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "bill@example.com",
-                "password": "password123",
-                "organisation_name": "Bill Org",
-            },
-        )
-        token = reg.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = await auth_headers_for(client, email="bill@example.com", organisation_name="Bill Org")
 
         checkout = await client.post(
             "/api/v1/billing/stripe/checkout",
@@ -118,12 +110,10 @@ async def test_checkout_and_health_dry_run():
         assert pesa.status_code == 200
         assert pesa.json()["mode"] == "dry_run"
 
-        # Public billing health — founders must NOT use platform-admin CMS routes
         health = await client.get("/api/v1/billing/health")
         assert health.status_code == 200
         providers = {p["provider"] for p in health.json()["providers"]}
         assert providers == {"stripe", "daraja", "pesapal"}
 
-        # Ordinary founder is denied platform admin health
-        admin_h = await client.get("/api/v1/admin/payment-methods/health", headers=headers)
+        admin_h = await client.get("/api/v1/admin/payment-methods/health")
         assert admin_h.status_code == 403

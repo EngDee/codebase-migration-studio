@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -35,22 +36,16 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def _auth_client() -> tuple[AsyncClient, str]:
+async def _auth_client() -> tuple[AsyncClient, dict[str, str]]:
     transport = ASGITransport(app=app)
     client = AsyncClient(transport=transport, base_url="http://test")
-    reg = await client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": "approver@example.com",
-            "password": "password123",
-            "organisation_name": "Approve Org",
-        },
+    data = await register_session(
+        client, email="approver@example.com", organisation_name="Approve Org"
     )
-    assert reg.status_code == 200, reg.text
-    token = reg.json()["access_token"]
+    headers = csrf_headers(data["csrf_token"])
     await client.put(
         "/api/v1/profile",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=headers,
         json={
             "company_name": "Approve Org Ltd",
             "country": "Kenya",
@@ -59,13 +54,12 @@ async def _auth_client() -> tuple[AsyncClient, str]:
             "summary": "Climate adaptation cooperative.",
         },
     )
-    return client, token
+    return client, headers
 
 
 @pytest.mark.asyncio
 async def test_external_submit_blocked_without_approval():
-    client, token = await _auth_client()
-    headers = {"Authorization": f"Bearer {token}"}
+    client, headers = await _auth_client()
     try:
         created = await client.post(
             "/api/v1/applications",
@@ -87,8 +81,7 @@ async def test_external_submit_blocked_without_approval():
 
 @pytest.mark.asyncio
 async def test_full_approval_flow_allows_submit():
-    client, token = await _auth_client()
-    headers = {"Authorization": f"Bearer {token}"}
+    client, headers = await _auth_client()
     try:
         created = await client.post(
             "/api/v1/applications",

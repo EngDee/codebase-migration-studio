@@ -13,8 +13,8 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
+from tests.auth_helpers import csrf_headers, register_session
 
-# Ensure dispatch runs inline in tests
 os.environ.setdefault("GRANTPILOT_ENV", "test")
 
 
@@ -58,14 +58,13 @@ async def prepare_db():
 
 async def _setup_approved_app(
     client: AsyncClient,
-    token: str,
+    headers: dict[str, str],
     action: str,
     *,
     to_email: str | None = None,
     subject: str | None = None,
     body: str | None = None,
 ) -> str:
-    headers = {"Authorization": f"Bearer {token}"}
     await client.put(
         "/api/v1/profile",
         headers=headers,
@@ -115,22 +114,17 @@ async def _setup_approved_app(
 async def test_follow_up_blocked_without_email_approval():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "mail1@example.com",
-                "password": "password123",
-                "organisation_name": "Mail Org 1",
-            },
+        data = await register_session(
+            client, email="mail1@example.com", organisation_name="Mail Org 1"
         )
-        token = reg.json()["access_token"]
-        app_id = await _setup_approved_app(client, token, "external_submit")
+        headers = csrf_headers(data["csrf_token"])
+        app_id = await _setup_approved_app(client, headers, "external_submit")
 
         assert len(_messages_to("mail1@example.com")) >= 1
 
         blocked = await client.post(
             "/api/v1/communications/follow-up",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
             json={
                 "application_id": app_id,
                 "to_email": "funder@example.org",
@@ -146,19 +140,14 @@ async def test_follow_up_blocked_without_email_approval():
 async def test_follow_up_sends_after_email_approval():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "mail2@example.com",
-                "password": "password123",
-                "organisation_name": "Mail Org 2",
-            },
+        data = await register_session(
+            client, email="mail2@example.com", organisation_name="Mail Org 2"
         )
-        token = reg.json()["access_token"]
+        headers = csrf_headers(data["csrf_token"])
         subject = "Question about application process"
         body = "Hello, we are preparing materials and would like to confirm eligibility documentation."
         app_id = await _setup_approved_app(
-            client, token, "send_funder_email", subject=subject, body=body
+            client, headers, "send_funder_email", subject=subject, body=body
         )
 
         founder_before = len(_messages_to("mail2@example.com"))
@@ -166,7 +155,7 @@ async def test_follow_up_sends_after_email_approval():
 
         sent = await client.post(
             "/api/v1/communications/follow-up",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
             json={
                 "application_id": app_id,
                 "to_email": "funder@example.org",
@@ -189,7 +178,7 @@ async def test_follow_up_sends_after_email_approval():
 
         again = await client.post(
             "/api/v1/communications/follow-up",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
             json={
                 "application_id": app_id,
                 "to_email": "funder@example.org",

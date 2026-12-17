@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
+from tests.auth_helpers import auth_headers_for
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -57,16 +58,7 @@ async def prepare_db():
 async def test_unverified_cannot_create_application():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "gate1@example.com",
-                "password": "password123",
-                "organisation_name": "Gate Org",
-            },
-        )
-        token = reg.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = await auth_headers_for(client, email="gate1@example.com", organisation_name="Gate Org")
         bad = await client.post(
             "/api/v1/applications",
             headers=headers,
@@ -80,16 +72,7 @@ async def test_unverified_cannot_create_application():
 async def test_portfolio_cannot_create_application():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "gate2@example.com",
-                "password": "password123",
-                "organisation_name": "Gate Org 2",
-            },
-        )
-        token = reg.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = await auth_headers_for(client, email="gate2@example.com", organisation_name="Gate Org 2")
         bad = await client.post(
             "/api/v1/applications",
             headers=headers,
@@ -103,16 +86,7 @@ async def test_portfolio_cannot_create_application():
 async def test_verified_open_call_can_create_application():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "gate3@example.com",
-                "password": "password123",
-                "organisation_name": "Gate Org 3",
-            },
-        )
-        token = reg.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = await auth_headers_for(client, email="gate3@example.com", organisation_name="Gate Org 3")
         ok = await client.post(
             "/api/v1/applications",
             headers=headers,
