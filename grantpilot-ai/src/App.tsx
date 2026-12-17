@@ -6,12 +6,14 @@ import {
 } from "lucide-react";
 import {
   api,
-  clearToken,
-  hasToken,
-  setToken,
+  clearSession,
+  hasSession,
+  setSession,
   type DocumentMeta,
   type Opportunity,
+  type OrgChoice,
   type SavedOpportunity,
+  type SessionResponse,
   type StartupProfile,
 } from "./api";
 import { AdminPanel } from "./AdminPanel";
@@ -31,7 +33,8 @@ const tabs: { label: Tab; icon: typeof LayoutDashboard }[] = [
 ];
 
 function App() {
-  const [authed, setAuthed] = useState(hasToken());
+  const [authReady, setAuthReady] = useState(false);
+  const [authed, setAuthed] = useState(false);
   const [tab, setTab] = useState<Tab>("Overview");
   const [query, setQuery] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
@@ -50,8 +53,32 @@ function App() {
   const [stage, setStage] = useState("Idea / pre-seed");
   const [summary, setSummary] = useState("");
 
+  // Restore HttpOnly session after refresh: cookie is sent automatically; fetch CSRF into memory.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await api.csrf();
+        if (!cancelled) {
+          setAuthed(true);
+          setNotice("Session restored");
+        }
+      } catch {
+        if (!cancelled) {
+          clearSession();
+          setAuthed(false);
+        }
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
-    if (!hasToken()) return;
+    if (!hasSession() && !authed) return;
     setBusy(true);
     setError(null);
     try {
@@ -75,14 +102,14 @@ function App() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to load workspace";
       setError(msg);
-      if (msg.toLowerCase().includes("invalid token") || msg.toLowerCase().includes("not authenticated")) {
-        clearToken();
+      if (msg.toLowerCase().includes("not authenticated") || msg.toLowerCase().includes("invalid")) {
+        clearSession();
         setAuthed(false);
       }
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [authed]);
 
   useEffect(() => {
     if (authed) void loadWorkspace();
@@ -100,14 +127,17 @@ function App() {
 
   const savedIds = useMemo(() => new Set(saved.map((s) => s.opportunity_id)), [saved]);
 
-  async function onAuthSuccess(token: string) {
-    setToken(token);
+  function onAuthSuccess(_session: SessionResponse) {
     setAuthed(true);
     setNotice("Signed in · workspace loaded from GrantPilot API");
   }
 
-  function logout() {
-    clearToken();
+  async function logout() {
+    try {
+      await api.logout();
+    } catch {
+      clearSession();
+    }
     setAuthed(false);
     setOpportunities([]);
     setSaved([]);
@@ -158,6 +188,14 @@ function App() {
     }
   }
 
+  if (!authReady) {
+    return (
+      <div className="app-shell" style={{ display: "grid", placeItems: "center" }} data-testid="auth-loading">
+        <p>Checking session…</p>
+      </div>
+    );
+  }
+
   if (!authed) {
     return <AuthScreen onSuccess={onAuthSuccess} notice={notice} setNotice={setNotice} />;
   }
@@ -181,7 +219,7 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="help-card"><CircleHelp size={18} /><div><b>API</b><small>{api.baseUrl}</small></div></div>
-          <button className="nav-link" onClick={logout}><LogOut size={18} /><span>Sign out</span></button>
+          <button className="nav-link" onClick={() => void logout()}><LogOut size={18} /><span>Sign out</span></button>
           <div className="user-row">
             <div className="avatar">{(profileName || "GP").slice(0, 2).toUpperCase()}</div>
             <div><b>{profile?.company_name || "Founder workspace"}</b><small>{busy ? "Syncing…" : "Signed in"}</small></div>
@@ -330,7 +368,7 @@ function AuthScreen({
   notice,
   setNotice,
 }: {
-  onSuccess: (token: string) => void;
+  onSuccess: (session: SessionResponse) => void;
   notice: string;
   setNotice: (n: string) => void;
 }) {
@@ -341,23 +379,38 @@ function AuthScreen({
   const [fullName, setFullName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [orgChoices, setOrgChoices] = useState<OrgChoice[] | null>(null);
+
+  async function completeLogin(organisationId?: string) {
+    const res = await api.login(email, password, organisationId);
+    if (res && typeof res === "object" && "status" in res && (res as { status: string }).status === "organisation_selection_required") {
+      setOrgChoices((res as { organisations: OrgChoice[] }).organisations);
+      return;
+    }
+    const session = res as SessionResponse;
+    if (session.csrf_token) setSession(session.csrf_token);
+    setOrgChoices(null);
+    onSuccess(session);
+    setNotice(mode === "login" ? "Welcome back" : "Account created");
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const res =
-        mode === "login"
-          ? await api.login(email, password)
-          : await api.register({
-              email,
-              password,
-              organisation_name: orgName || "My Startup",
-              full_name: fullName || undefined,
-            });
-      onSuccess(res.access_token);
-      setNotice(mode === "login" ? "Welcome back" : "Account created");
+      if (mode === "register") {
+        const res = await api.register({
+          email,
+          password,
+          organisation_name: orgName || "My Startup",
+          full_name: fullName || undefined,
+        });
+        onSuccess(res);
+        setNotice("Account created");
+      } else {
+        await completeLogin();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
@@ -374,22 +427,42 @@ function AuthScreen({
         </div>
         <p style={{ marginBottom: 16 }}>{notice}. Backend: {api.baseUrl}</p>
         {error && <div className="demo-warning" role="alert"><b>{error}</b></div>}
-        <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required data-testid="auth-email" /></label>
-        <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="auth-password" /></label>
-        {mode === "register" && (
+        {orgChoices && (
+          <div data-testid="org-select">
+            <p>Select organisation</p>
+            {orgChoices.map((o) => (
+              <button
+                key={o.organisation_id}
+                type="button"
+                className="secondary-button"
+                style={{ display: "block", width: "100%", marginBottom: 8 }}
+                onClick={() => void completeLogin(o.organisation_id)}
+              >
+                {o.name} ({o.role})
+              </button>
+            ))}
+          </div>
+        )}
+        {!orgChoices && (
           <>
-            <label>Organisation name<input value={orgName} onChange={(e) => setOrgName(e.target.value)} required data-testid="auth-org" /></label>
-            <label>Your name<input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label>
+            <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required data-testid="auth-email" /></label>
+            <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="auth-password" /></label>
+            {mode === "register" && (
+              <>
+                <label>Organisation name<input value={orgName} onChange={(e) => setOrgName(e.target.value)} required data-testid="auth-org" /></label>
+                <label>Your name<input value={fullName} onChange={(e) => setFullName(e.target.value)} /></label>
+              </>
+            )}
+            <div className="form-actions">
+              <button type="button" className="secondary-button" data-testid="toggle-auth-mode" onClick={() => setMode(mode === "login" ? "register" : "login")}>
+                {mode === "login" ? "Create account" : "Have an account?"}
+              </button>
+              <button className="primary-button" type="submit" disabled={busy} data-testid="auth-submit">
+                {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Register"}
+              </button>
+            </div>
           </>
         )}
-        <div className="form-actions">
-          <button type="button" className="secondary-button" data-testid="toggle-auth-mode" onClick={() => setMode(mode === "login" ? "register" : "login")}>
-            {mode === "login" ? "Create account" : "Have an account?"}
-          </button>
-          <button className="primary-button" type="submit" disabled={busy} data-testid="auth-submit">
-            {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Register"}
-          </button>
-        </div>
       </form>
     </div>
   );
@@ -425,8 +498,8 @@ function Overview({
       </div>
       <div className="quick-actions" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 16 }}>
         <button className="primary-button" type="button" onClick={() => setTab("My startup")}>Complete profile</button>
-        <button className="secondary-button" type="button" onClick={() => setTab("Discover funding")}>Discover funding</button>
-        <button className="secondary-button" type="button" onClick={() => setTab("Applications")}>Applications</button>
+        <button className="secondary-button" type="button" onClick={() => setTab("Discover funding")}>Browse funding</button>
+        <button className="secondary-button" type="button" onClick={() => setTab("Applications")}>Open applications</button>
       </div>
     </section>
   );
