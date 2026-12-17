@@ -12,13 +12,27 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    organisation_id: str | None = None
 
 
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
+class OrgChoice(BaseModel):
     organisation_id: str
+    name: str
+    role: str
+
+
+class SessionResponse(BaseModel):
+    """Browser session established via HttpOnly cookie — no access_token field."""
+
     user_id: str
+    organisation_id: str
+    csrf_token: str = ""
+    role: str = "founder"
+    token_type: str = "session"
+
+
+class SwitchOrgRequest(BaseModel):
+    organisation_id: str
 
 
 class StartupProfileIn(BaseModel):

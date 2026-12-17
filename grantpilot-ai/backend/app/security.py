@@ -1,18 +1,22 @@
-from datetime import datetime, timedelta, timezone
-from typing import Any
-from jose import JWTError, jwt
+"""Password hashing and session-based request authentication."""
+from __future__ import annotations
+
+from fastapi import Depends, HTTPException, Request, status
 from passlib.context import CryptContext
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.config import get_settings
 from app.db import get_db
-from app.models import Membership, User
+from app.services.sessions import (
+    cookie_name,
+    load_valid_session,
+    verify_csrf,
+)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-bearer = HTTPBearer(auto_error=False)
 settings = get_settings()
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 
 
 def hash_password(password: str) -> str:
@@ -23,53 +27,44 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_access_token(subject: str, organisation_id: str, extra: dict[str, Any] | None = None) -> str:
-    payload = {
-        "sub": subject,
-        "org": organisation_id,
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-    }
-    if extra:
-        payload.update(extra)
-    return jwt.encode(payload, settings.GRANTPILOT_JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+def _origin_allowed(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if not origin:
+        # Same-origin navigations and some clients omit Origin; require for cookie CSRF path
+        # when Sec-Fetch-Site is cross-site.
+        site = (request.headers.get("sec-fetch-site") or "").lower()
+        if site in ("cross-site", "same-site"):
+            return False
+        return True
+    trusted = get_settings().trusted_origins()
+    return origin in trusted
 
 
 async def get_current_context(
-    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    if creds is None or not creds.credentials:
+    raw = request.cookies.get(cookie_name())
+    vs = await load_valid_session(db, raw, touch_activity=True)
+    if not vs:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    try:
-        data = jwt.decode(
-            creds.credentials,
-            settings.GRANTPILOT_JWT_SECRET,
-            algorithms=[settings.JWT_ALGORITHM],
-        )
-        user_id = data.get("sub")
-        org_id = data.get("org")
-        if not user_id or not org_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
 
-    user = await db.get(User, user_id)
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+    # CSRF + Origin on state-changing requests
+    if request.method not in SAFE_METHODS:
+        if not _origin_allowed(request):
+            raise HTTPException(status_code=403, detail="Untrusted Origin")
+        csrf_header = request.headers.get("x-csrf-token") or request.headers.get("X-CSRF-Token")
+        if not verify_csrf(vs.session, csrf_header):
+            raise HTTPException(status_code=403, detail="CSRF validation failed")
 
-    result = await db.execute(
-        select(Membership).where(
-            Membership.user_id == user_id,
-            Membership.organisation_id == org_id,
-        )
-    )
-    membership = result.scalar_one_or_none()
-    if not membership:
-        raise HTTPException(status_code=403, detail="Not a member of this organisation")
+    # Expose for logout / org switch
+    request.state.auth_session_id = vs.session.id
+    request.state.raw_session_token = raw
 
     return {
-        "user_id": user_id,
-        "organisation_id": org_id,
-        "role": membership.role,
-        "email": user.email,
+        "user_id": vs.user.id,
+        "organisation_id": vs.session.organisation_id,
+        "role": vs.role,
+        "email": vs.user.email,
+        "session_id": vs.session.id,
     }

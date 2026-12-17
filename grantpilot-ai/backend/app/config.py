@@ -12,24 +12,17 @@ _INSECURE_JWT_DEFAULTS = frozenset(
     }
 )
 
-# Only these values may enable development endpoints without an extra seed flag.
 _DEV_ENDPOINT_ENVS = frozenset({"development", "test", "dev"})
 
 
 class Settings(BaseSettings):
-    # Empty default is intentional: missing/malformed env must NOT enable dev routes.
-    # Explicitly set GRANTPILOT_ENV=development|test for local work and CI.
     GRANTPILOT_ENV: str = ""
-    # Explicit opt-in for E2E seed endpoints outside development/test (never production).
     GRANTPILOT_E2E_SEED: bool = False
+    # Legacy name retained for encrypted settings derivation fallback in dev only.
     GRANTPILOT_JWT_SECRET: str = "dev-only-change-me"
-    # Separate from JWT — used to encrypt Admin CMS secrets at rest
     GRANTPILOT_SETTINGS_ENCRYPTION_KEY: str | None = None
     GRANTPILOT_DATABASE_URL: str = "sqlite+aiosqlite:///:memory:"
-    # Celery outbox workers must use a NOSUPERUSER/NOBYPASSRLS role (grantpilot_worker).
-    # Required in production; dev/test may omit and fall back to GRANTPILOT_DATABASE_URL.
     GRANTPILOT_WORKER_DATABASE_URL: str | None = None
-    # Include both localhost and 127.0.0.1 — browsers treat them as distinct origins.
     GRANTPILOT_CORS_ORIGINS: str = (
         "http://localhost:5173,http://127.0.0.1:5173,"
         "http://localhost:4173,http://127.0.0.1:4173"
@@ -64,7 +57,6 @@ class Settings(BaseSettings):
     PESAPAL_CONSUMER_SECRET: str | None = None
     PESAPAL_IPN_ID: str | None = None
     PESAPAL_ENV: str = "sandbox"
-    # Comma-separated emails bootstrapped as platform admins (optional)
     GRANTPILOT_PLATFORM_ADMIN_EMAILS: str = ""
 
     GRANTPILOT_LLM_ENABLED: bool = False
@@ -72,6 +64,14 @@ class Settings(BaseSettings):
     GRANTPILOT_LLM_BASE_URL: str | None = None
     GRANTPILOT_LLM_MODEL: str = "gpt-4o-mini"
 
+    # Session policy (opaque HttpOnly cookies)
+    SESSION_IDLE_MINUTES: int = 30
+    SESSION_ABSOLUTE_MINUTES: int = 12 * 60
+    SESSION_COOKIE_NAME_DEV: str = "grantpilot_session"
+    # Force Secure cookie even outside production (e.g. HTTPS staging)
+    SESSION_COOKIE_SECURE: bool = False
+
+    # Deprecated: JWT no longer used for browser auth; kept for fail-closed secret checks
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
@@ -82,13 +82,17 @@ class Settings(BaseSettings):
     def normalized_env(self) -> str:
         return (self.GRANTPILOT_ENV or "").strip().lower()
 
+    def trusted_origins(self) -> list[str]:
+        return [o.strip() for o in self.GRANTPILOT_CORS_ORIGINS.split(",") if o.strip()]
+
     @model_validator(mode="after")
     def fail_closed_in_production(self):
         env = self.normalized_env()
         if env == "production":
             if self.GRANTPILOT_JWT_SECRET in _INSECURE_JWT_DEFAULTS or len(self.GRANTPILOT_JWT_SECRET) < 32:
                 raise ValueError(
-                    "Production requires GRANTPILOT_JWT_SECRET (>=32 chars, not a default value)"
+                    "Production requires GRANTPILOT_JWT_SECRET (>=32 chars, not a default value) "
+                    "as general app secret material"
                 )
             if not self.GRANTPILOT_SETTINGS_ENCRYPTION_KEY or len(self.GRANTPILOT_SETTINGS_ENCRYPTION_KEY) < 32:
                 raise ValueError(
@@ -99,21 +103,14 @@ class Settings(BaseSettings):
                     "Production requires GRANTPILOT_WORKER_DATABASE_URL "
                     "(NOSUPERUSER/NOBYPASSRLS grantpilot_worker role DSN)"
                 )
-            # Never allow E2E seed in production even if mis-set in env files.
             object.__setattr__(self, "GRANTPILOT_E2E_SEED", False)
+            object.__setattr__(self, "SESSION_COOKIE_SECURE", True)
         return self
 
     def is_dev_like(self) -> bool:
         return self.normalized_env() in _DEV_ENDPOINT_ENVS
 
     def dev_endpoints_enabled(self) -> bool:
-        """Development/seed endpoints — fail closed unless explicitly allowed.
-
-        - production: always False (E2E seed forced off by validator)
-        - development | test | dev: True
-        - staging: only when GRANTPILOT_E2E_SEED is True
-        - empty / unknown / malformed: False
-        """
         env = self.normalized_env()
         if env == "production":
             return False
@@ -124,11 +121,6 @@ class Settings(BaseSettings):
         return False
 
     def worker_database_url(self) -> str:
-        """DSN for outbox Celery workers.
-
-        Production: must be GRANTPILOT_WORKER_DATABASE_URL (validated above).
-        Dev/test: fall back to GRANTPILOT_DATABASE_URL (e.g. SQLite in-memory).
-        """
         explicit = (self.GRANTPILOT_WORKER_DATABASE_URL or "").strip()
         if explicit:
             return explicit
@@ -139,7 +131,6 @@ class Settings(BaseSettings):
         return self.GRANTPILOT_DATABASE_URL
 
     def settings_encryption_material(self) -> str:
-        """Material for Fernet key derivation — never reuse JWT secret in production path."""
         if self.GRANTPILOT_SETTINGS_ENCRYPTION_KEY:
             return self.GRANTPILOT_SETTINGS_ENCRYPTION_KEY
         if self.is_dev_like():
@@ -153,6 +144,5 @@ def get_settings() -> Settings:
 
 
 def reload_settings() -> Settings:
-    """Clear cache and reload Settings (tests / process env changes)."""
     get_settings.cache_clear()
     return get_settings()
