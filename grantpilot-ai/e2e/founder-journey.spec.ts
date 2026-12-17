@@ -50,7 +50,6 @@ test.describe("Founder journey", () => {
       }
     });
 
-    // API must be up
     const health = await fetch(`${API}/health`);
     expect(health.ok, `API health failed at ${API}`).toBeTruthy();
 
@@ -60,7 +59,6 @@ test.describe("Founder journey", () => {
     await page.goto("/");
     await expect(page.getByTestId("auth-screen")).toBeVisible();
 
-    // Register
     await page.getByTestId("toggle-auth-mode").click();
     await page.getByTestId("auth-email").fill(email);
     await page.getByTestId("auth-password").fill(password);
@@ -74,14 +72,20 @@ test.describe("Founder journey", () => {
     const regRes = await registerWait;
     const regBodyText = await regRes.text().catch(() => "");
     expect(regRes.status(), `register status body=${regBodyText}`).toBe(200);
-    const regJson = JSON.parse(regBodyText) as { access_token?: string };
-    expect(regJson.access_token, "JWT missing from register response").toBeTruthy();
+    const regJson = JSON.parse(regBodyText) as { csrf_token?: string; access_token?: string };
+    expect(regJson.access_token, "must not return browser access_token").toBeFalsy();
+    expect(regJson.csrf_token, "csrf_token required").toBeTruthy();
 
-    // Authenticated dashboard
+    // No auth secrets in web storage
+    const storageProbe = await page.evaluate(() => ({
+      ls: { ...localStorage },
+      ss: { ...sessionStorage },
+    }));
+    expect(JSON.stringify(storageProbe)).not.toMatch(/grantpilot_token|access_token|eyJ/);
+
     await expect(page.getByTestId("dashboard-overview")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText("Good to have you here")).toBeVisible();
 
-    // Profile
     await page.getByRole("button", { name: "My startup" }).click();
     await expect(page.getByTestId("my-startup")).toBeVisible();
     await page.getByTestId("profile-name").fill("E2E Climate Coop");
@@ -89,7 +93,6 @@ test.describe("Founder journey", () => {
     await page.getByTestId("save-profile").click();
     await expect(page.getByText(/Profile saved/i)).toBeVisible({ timeout: 15_000 });
 
-    // Upload + extract + confirm
     const fixture = path.join(__dirname, "fixtures", "company-profile.txt");
     expect(fs.existsSync(fixture)).toBeTruthy();
     await page.getByTestId("document-upload").setInputFiles(fixture);
@@ -104,24 +107,25 @@ test.describe("Founder journey", () => {
     await confirmBtn.click();
     await expect(page.getByText(/confirmed/i).first()).toBeVisible({ timeout: 15_000 });
 
-    // Seed controlled verified opportunity via authenticated API (no DB side-channel)
-    const token = await page.evaluate(() => localStorage.getItem("grantpilot_token"));
-    expect(token).toBeTruthy();
-    const seedRes = await fetch(`${API}/api/v1/dev/seed-e2e-opportunity`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    // Seed via same browser context cookies (credentials)
+    const seedRes = await page.request.post(`${API}/api/v1/dev/seed-e2e-opportunity`);
     const seedText = await seedRes.text();
-    expect(seedRes.status, seedText).toBe(200);
-    const seeded = JSON.parse(seedText) as { id: string };
-    expect(seeded.id).toBe("e2e-verified-climate-grant");
+    // May need CSRF — if 403, fetch csrf first
+    if (seedRes.status() === 403) {
+      const csrfRes = await page.request.get(`${API}/api/v1/auth/csrf`);
+      const csrfJson = (await csrfRes.json()) as { csrf_token: string };
+      const seed2 = await page.request.post(`${API}/api/v1/dev/seed-e2e-opportunity`, {
+        headers: { "X-CSRF-Token": csrfJson.csrf_token },
+      });
+      expect(seed2.status(), await seed2.text()).toBe(200);
+    } else {
+      expect(seedRes.status(), seedText).toBe(200);
+    }
 
-    // Applications pipeline — refresh so select includes seeded opportunity
     await page.getByRole("button", { name: "Applications" }).click();
     await expect(page.getByTestId("application-pipeline")).toBeVisible();
     await page.getByRole("button", { name: /Refresh/i }).first().click();
 
-    // Select seeded opportunity (option text contains title)
     await page.getByTestId("select-opportunity").selectOption({ value: "e2e-verified-climate-grant" });
     await page.getByTestId("create-application").click();
 
@@ -130,10 +134,8 @@ test.describe("Founder journey", () => {
 
     await page.getByTestId("run-draft").click();
     await expect(page.getByTestId("proposal-editor")).toBeVisible({ timeout: 20_000 });
-    // Confirmed registration must appear in generated draft
     await expect(page.getByTestId("proposal-editor")).toContainText(/PVT-E2E-2026/);
 
-    // Edit a section and save
     const firstSection = page.getByTestId("section-0");
     await expect(firstSection).toBeVisible();
     const edited = (await firstSection.inputValue()) + "\n\n[Founder edit] Verified local adaptation plan.";
@@ -141,16 +143,13 @@ test.describe("Founder journey", () => {
     await page.getByTestId("save-draft").click();
     await expect(page.getByText(/Draft edits saved/i)).toBeVisible({ timeout: 15_000 });
 
-    // Reload pipeline state
     await page.getByRole("button", { name: /Refresh/i }).first().click();
     await expect(page.getByTestId("section-0")).toContainText("[Founder edit]");
 
-    // Request approval + package
     await page.getByTestId("request-approval").click();
     await expect(page.getByTestId("approval-preview").or(page.getByTestId("approval-actions"))).toBeVisible({
       timeout: 20_000,
     });
-    // Open package if not auto-shown
     if (!(await page.getByTestId("approval-preview").isVisible().catch(() => false))) {
       await page.getByRole("button", { name: /Open approval package/i }).click();
     }
@@ -167,11 +166,14 @@ test.describe("Founder journey", () => {
     await page.getByTestId("external-submit").click();
     const submitRes = await submitWait;
     expect(submitRes.status(), await submitRes.text().catch(() => "")).toBe(200);
-    // Notice bar (avoid matching static "human-led" copy in the form)
     await expect(page.locator(".notice")).toContainText(/Recorded as submitted/i, { timeout: 15_000 });
 
     await page.getByRole("button", { name: /Refresh/i }).first().click();
     await expect(page.locator("body")).toContainText("GRANT-E2E-REF-42");
+
+    // Logout
+    await page.getByRole("button", { name: /Sign out/i }).click();
+    await expect(page.getByTestId("auth-screen")).toBeVisible({ timeout: 15_000 });
 
     await attachDiagnostics(page, apiNotes, consoleLines);
   });
