@@ -1,12 +1,23 @@
-/** GrantPilot API client — isolated backend (default :8001). */
+/** GrantPilot API client — cookie session + CSRF (no localStorage token). */
 
 const API_BASE = import.meta.env.VITE_GRANTPILOT_API_URL || "http://localhost:8001";
 
-export type TokenResponse = {
-  access_token: string;
-  token_type: string;
-  organisation_id: string;
+/** CSRF synchronizer token kept in memory only — never localStorage/sessionStorage. */
+let csrfToken: string | null = null;
+let sessionKnown = false;
+
+export type SessionResponse = {
   user_id: string;
+  organisation_id: string;
+  csrf_token: string;
+  role?: string;
+  token_type?: string;
+};
+
+export type OrgChoice = {
+  organisation_id: string;
+  name: string;
+  role: string;
 };
 
 export type Opportunity = {
@@ -180,20 +191,37 @@ export type ScanMetric = {
   opportunities_skipped: number;
 };
 
-function token(): string | null {
-  return localStorage.getItem("grantpilot_token");
+export function setSession(csrf: string) {
+  csrfToken = csrf;
+  sessionKnown = true;
 }
 
-export function setToken(t: string) {
-  localStorage.setItem("grantpilot_token", t);
+export function clearSession() {
+  csrfToken = null;
+  sessionKnown = false;
 }
 
+export function hasSession(): boolean {
+  return sessionKnown;
+}
+
+export function getCsrfToken(): string | null {
+  return csrfToken;
+}
+
+/** @deprecated removed — no localStorage token */
 export function clearToken() {
-  localStorage.removeItem("grantpilot_token");
+  clearSession();
 }
 
+/** @deprecated */
 export function hasToken(): boolean {
-  return Boolean(token());
+  return hasSession();
+}
+
+/** @deprecated */
+export function setToken(_t: string) {
+  /* no-op: sessions use HttpOnly cookies */
 }
 
 async function request(path: string, options: RequestInit = {}) {
@@ -203,13 +231,23 @@ async function request(path: string, options: RequestInit = {}) {
   if (!(options.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
   }
-  const t = token();
-  if (t) headers["Authorization"] = `Bearer ${t}`;
+  const method = (options.method || "GET").toUpperCase();
+  if (csrfToken && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+    headers["X-CSRF-Token"] = csrfToken;
+  }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers,
+    credentials: "include",
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail));
+    const detail = typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail);
+    if (res.status === 401) {
+      clearSession();
+    }
+    throw new Error(detail);
   }
   if (res.status === 204) return null;
   return res.json();
@@ -218,17 +256,50 @@ async function request(path: string, options: RequestInit = {}) {
 export const api = {
   baseUrl: API_BASE,
   health: () => request("/health"),
-  register: (body: {
+  register: async (body: {
     email: string;
     password: string;
     organisation_name: string;
     full_name?: string;
-  }) => request("/api/v1/auth/register", { method: "POST", body: JSON.stringify(body) }) as Promise<TokenResponse>,
-  login: (email: string, password: string) =>
-    request("/api/v1/auth/login", {
+  }) => {
+    const res = (await request("/api/v1/auth/register", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
-    }) as Promise<TokenResponse>,
+      body: JSON.stringify(body),
+    })) as SessionResponse;
+    if (res.csrf_token) setSession(res.csrf_token);
+    return res;
+  },
+  login: async (email: string, password: string, organisation_id?: string) => {
+    const res = await request("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password, organisation_id }),
+    });
+    if (res && typeof res === "object" && "csrf_token" in res && (res as SessionResponse).csrf_token) {
+      setSession((res as SessionResponse).csrf_token);
+    }
+    return res as SessionResponse | { status: string; organisations: OrgChoice[] };
+  },
+  logout: async () => {
+    try {
+      await request("/api/v1/auth/logout", { method: "POST" });
+    } finally {
+      clearSession();
+    }
+  },
+  me: () => request("/api/v1/auth/me") as Promise<SessionResponse>,
+  csrf: async () => {
+    const res = (await request("/api/v1/auth/csrf")) as { csrf_token: string };
+    if (res.csrf_token) setSession(res.csrf_token);
+    return res;
+  },
+  switchOrganisation: async (organisation_id: string) => {
+    const res = (await request("/api/v1/auth/switch-organisation", {
+      method: "POST",
+      body: JSON.stringify({ organisation_id }),
+    })) as SessionResponse;
+    if (res.csrf_token) setSession(res.csrf_token);
+    return res;
+  },
   getProfile: () => request("/api/v1/profile") as Promise<StartupProfile | null>,
   putProfile: (body: {
     company_name: string;
