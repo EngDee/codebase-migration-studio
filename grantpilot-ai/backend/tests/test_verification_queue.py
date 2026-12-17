@@ -2,11 +2,12 @@
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
-from app.db import Base, engine, init_db
+from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity, User
-from app.db import SessionLocal
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -21,22 +22,15 @@ async def prepare_db():
 async def test_verification_flow():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "verifier@example.com",
-                "password": "password123",
-                "organisation_name": "Verify Org",
-            },
+        data = await register_session(
+            client, email="verifier@example.com", organisation_name="Verify Org"
         )
-        token = reg.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = csrf_headers(data["csrf_token"])
 
-        # Promote to platform admin
         async with SessionLocal() as db:
-            from sqlalchemy import select
-
-            user = (await db.execute(select(User).where(User.email == "verifier@example.com"))).scalar_one()
+            user = (
+                await db.execute(select(User).where(User.email == "verifier@example.com"))
+            ).scalar_one()
             user.is_platform_admin = True
             db.add(
                 FundingOpportunity(
@@ -49,7 +43,7 @@ async def test_verification_flow():
             await db.commit()
             opp_id = (await db.execute(select(FundingOpportunity))).scalar_one().id
 
-        queue = await client.get("/api/v1/admin/verification/queue", headers=headers)
+        queue = await client.get("/api/v1/admin/verification/queue")
         assert queue.status_code == 200, queue.text
         assert queue.json()["count"] >= 1
 

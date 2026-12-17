@@ -1,11 +1,14 @@
 """Tenant isolation for saved opportunities and document metadata."""
 import io
+
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from app.db import Base, engine, init_db, SessionLocal
+
+from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -28,73 +31,52 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def _register(client: AsyncClient, email: str, org: str) -> str:
-    res = await client.post(
-        "/api/v1/auth/register",
-        json={"email": email, "password": "password123", "organisation_name": org},
-    )
-    assert res.status_code == 200, res.text
-    return res.json()["access_token"]
-
-
 @pytest.mark.asyncio
 async def test_saved_opportunity_is_per_tenant():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        token_a = await _register(client, "save-a@example.com", "Org A")
-        token_b = await _register(client, "save-b@example.com", "Org B")
+    async with AsyncClient(transport=transport, base_url="http://test") as client_a:
+        async with AsyncClient(transport=transport, base_url="http://test") as client_b:
+            a = await register_session(client_a, email="save-a@example.com", organisation_name="Org A")
+            b = await register_session(client_b, email="save-b@example.com", organisation_name="Org B")
+            ha = csrf_headers(a["csrf_token"])
 
-        save = await client.post(
-            "/api/v1/saved-opportunities",
-            headers={"Authorization": f"Bearer {token_a}"},
-            json={"opportunity_id": "opp-shared-1", "status": "reviewing", "notes": "A only"},
-        )
-        assert save.status_code == 200, save.text
+            save = await client_a.post(
+                "/api/v1/saved-opportunities",
+                headers=ha,
+                json={"opportunity_id": "opp-shared-1", "status": "reviewing", "notes": "A only"},
+            )
+            assert save.status_code == 200, save.text
 
-        list_a = await client.get(
-            "/api/v1/saved-opportunities",
-            headers={"Authorization": f"Bearer {token_a}"},
-        )
-        list_b = await client.get(
-            "/api/v1/saved-opportunities",
-            headers={"Authorization": f"Bearer {token_b}"},
-        )
-        assert list_a.status_code == 200 and len(list_a.json()) == 1
-        assert list_a.json()[0]["notes"] == "A only"
-        assert list_b.status_code == 200 and list_b.json() == []
+            list_a = await client_a.get("/api/v1/saved-opportunities")
+            list_b = await client_b.get("/api/v1/saved-opportunities")
+            assert list_a.status_code == 200 and len(list_a.json()) == 1
+            assert list_a.json()[0]["notes"] == "A only"
+            assert list_b.status_code == 200 and list_b.json() == []
 
 
 @pytest.mark.asyncio
 async def test_document_list_is_tenant_scoped():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        token_a = await _register(client, "doc-a@example.com", "Doc Org A")
-        token_b = await _register(client, "doc-b@example.com", "Doc Org B")
+    async with AsyncClient(transport=transport, base_url="http://test") as client_a:
+        async with AsyncClient(transport=transport, base_url="http://test") as client_b:
+            a = await register_session(client_a, email="doc-a@example.com", organisation_name="Doc Org A")
+            await register_session(client_b, email="doc-b@example.com", organisation_name="Doc Org B")
+            ha = csrf_headers(a["csrf_token"])
 
-        files = {"file": ("pitch.txt", io.BytesIO(b"confidential pitch deck text"), "text/plain")}
-        up = await client.post(
-            "/api/v1/documents",
-            headers={"Authorization": f"Bearer {token_a}"},
-            files=files,
-            data={"category": "plan"},
-        )
-        assert up.status_code == 200, up.text
-        doc_id = up.json()["id"]
+            files = {"file": ("pitch.txt", io.BytesIO(b"confidential pitch deck text"), "text/plain")}
+            up = await client_a.post(
+                "/api/v1/documents",
+                headers=ha,
+                files=files,
+                data={"category": "plan"},
+            )
+            assert up.status_code == 200, up.text
+            doc_id = up.json()["id"]
 
-        list_a = await client.get(
-            "/api/v1/documents",
-            headers={"Authorization": f"Bearer {token_a}"},
-        )
-        list_b = await client.get(
-            "/api/v1/documents",
-            headers={"Authorization": f"Bearer {token_b}"},
-        )
-        assert len(list_a.json()) == 1
-        assert list_b.json() == []
+            list_a = await client_a.get("/api/v1/documents")
+            list_b = await client_b.get("/api/v1/documents")
+            assert len(list_a.json()) == 1
+            assert list_b.json() == []
 
-        # B cannot download A's document
-        denied = await client.get(
-            f"/api/v1/documents/{doc_id}/download",
-            headers={"Authorization": f"Bearer {token_b}"},
-        )
-        assert denied.status_code == 404
+            denied = await client_b.get(f"/api/v1/documents/{doc_id}/download")
+            assert denied.status_code == 404

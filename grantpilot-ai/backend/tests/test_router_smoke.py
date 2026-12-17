@@ -5,6 +5,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.db import Base, engine, init_db
 from app.main import app
+from tests.auth_helpers import register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -23,26 +24,15 @@ async def test_health_and_auth_paths():
         assert h.status_code == 200
         assert h.json()["service"] == "grantpilot-ai"
 
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "router@example.com",
-                "password": "password123",
-                "organisation_name": "Router Org",
-            },
+        data = await register_session(
+            client, email="router@example.com", organisation_name="Router Org"
         )
-        assert reg.status_code == 200, reg.text
-        token = reg.json()["access_token"]
+        assert data.get("csrf_token")
+        assert "access_token" not in data
 
-        me = await client.get(
-            "/api/v1/profile",
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        me = await client.get("/api/v1/profile")
         assert me.status_code == 200
 
-        opps = await client.get(
-            "/api/v1/opportunities",
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        opps = await client.get("/api/v1/opportunities")
         assert opps.status_code == 200
         assert isinstance(opps.json(), list)
