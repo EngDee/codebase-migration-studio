@@ -14,6 +14,7 @@ from app.services.safety import (
     scheduled_discovery_must_use_fixtures,
 )
 from app.workers import forbidden_portal_submit, send_communication
+from tests.auth_helpers import csrf_headers, register_session
 
 os.environ.setdefault("GRANTPILOT_ENV", "test")
 
@@ -47,22 +48,16 @@ async def prepare_db():
     clear_dry_run_outbox()
 
 
-async def _client() -> tuple[AsyncClient, str]:
+async def _client() -> tuple[AsyncClient, dict[str, str]]:
     transport = ASGITransport(app=app)
     client = AsyncClient(transport=transport, base_url="http://test")
-    reg = await client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": "founder-safety@example.com",
-            "password": "password123",
-            "organisation_name": "Safety Org",
-        },
+    data = await register_session(
+        client, email="founder-safety@example.com", organisation_name="Safety Org"
     )
-    assert reg.status_code == 200, reg.text
-    token = reg.json()["access_token"]
+    headers = csrf_headers(data["csrf_token"])
     await client.put(
         "/api/v1/profile",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=headers,
         json={
             "company_name": "Safety Org Ltd",
             "country": "Kenya",
@@ -71,7 +66,7 @@ async def _client() -> tuple[AsyncClient, str]:
             "summary": "Climate adaptation cooperative.",
         },
     )
-    return client, token
+    return client, headers
 
 
 def test_portal_actions_forbidden():
@@ -99,8 +94,7 @@ def test_scheduled_discovery_defaults_to_fixtures(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_request_approval_notifies_founder():
-    client, token = await _client()
-    headers = {"Authorization": f"Bearer {token}"}
+    client, headers = await _client()
     try:
         created = await client.post(
             "/api/v1/applications",
@@ -126,8 +120,7 @@ async def test_request_approval_notifies_founder():
 
 @pytest.mark.asyncio
 async def test_follow_up_requires_approval_token():
-    client, token = await _client()
-    headers = {"Authorization": f"Bearer {token}"}
+    client, headers = await _client()
     try:
         created = await client.post(
             "/api/v1/applications",
@@ -152,8 +145,7 @@ async def test_follow_up_requires_approval_token():
 
 @pytest.mark.asyncio
 async def test_follow_up_after_approved_token():
-    client, token = await _client()
-    headers = {"Authorization": f"Bearer {token}"}
+    client, headers = await _client()
     try:
         created = await client.post(
             "/api/v1/applications",
