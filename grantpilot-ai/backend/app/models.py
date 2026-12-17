@@ -30,6 +30,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     memberships: Mapped[list["Membership"]] = relationship(back_populates="user")
@@ -43,9 +44,32 @@ class Membership(Base):
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="founder")
+    # active | revoked
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", server_default="active")
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="memberships")
     organisation: Mapped["Organisation"] = relationship(back_populates="memberships")
+
+
+class AuthSession(Base):
+    """Server-side opaque browser session — store only token_hash, never the raw secret."""
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    csrf_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False, index=True)
+    organisation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rotated_from_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class StartupProfile(Base):
@@ -99,7 +123,6 @@ class FundingOpportunity(Base):
     funder: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     opportunity_type: Mapped[str] = mapped_column(String(64), default="grant")
-    # open_call | project_portfolio | procurement_notice | funding_programme | other
     record_type: Mapped[str] = mapped_column(String(64), default="other", server_default="other")
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -186,7 +209,6 @@ class DocumentFact(Base):
     page_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
-    # pending | confirmed | rejected
     status: Mapped[str] = mapped_column(String(32), default="pending", server_default="pending")
     confirmed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -207,7 +229,6 @@ class Application(Base):
     eligibility_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     draft_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     quality_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Human-led funder submit (no portal automation)
     submission_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
     submission_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
