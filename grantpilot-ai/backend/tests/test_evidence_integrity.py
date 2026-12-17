@@ -12,6 +12,7 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
 from app.services.evidence import filter_section_evidence_after_edit, validate_evidence_refs
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -38,92 +39,84 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def _register(client: AsyncClient, email: str, org: str) -> dict:
-    res = await client.post(
-        "/api/v1/auth/register",
-        json={"email": email, "password": "password123", "organisation_name": org},
-    )
-    assert res.status_code == 200, res.text
-    return res.json()
-
-
 @pytest.mark.asyncio
 async def test_cross_org_cannot_access_facts_or_documents():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        a = await _register(client, "ev-a@example.com", "Org A")
-        b = await _register(client, "ev-b@example.com", "Org B")
-        ha = {"Authorization": f"Bearer {a['access_token']}"}
-        hb = {"Authorization": f"Bearer {b['access_token']}"}
+    async with AsyncClient(transport=transport, base_url="http://test") as client_a:
+        async with AsyncClient(transport=transport, base_url="http://test") as client_b:
+            a = await register_session(client_a, email="ev-a@example.com", organisation_name="Org A")
+            b = await register_session(client_b, email="ev-b@example.com", organisation_name="Org B")
+            ha = csrf_headers(a["csrf_token"])
+            hb = csrf_headers(b["csrf_token"])
 
-        files = {
-            "file": (
-                "secret.txt",
-                io.BytesIO(b"Registration Number: PVT-SECRET-A\nRevenue: USD 99,000\n"),
-                "text/plain",
+            files = {
+                "file": (
+                    "secret.txt",
+                    io.BytesIO(b"Registration Number: PVT-SECRET-A\nRevenue: USD 99,000\n"),
+                    "text/plain",
+                )
+            }
+            up = await client_a.post(
+                "/api/v1/documents", headers=ha, files=files, data={"category": "registration"}
             )
-        }
-        up = await client.post(
-            "/api/v1/documents", headers=ha, files=files, data={"category": "registration"}
-        )
-        assert up.status_code == 200, up.text
-        doc_id = up.json()["id"]
+            assert up.status_code == 200, up.text
+            doc_id = up.json()["id"]
 
-        extracted = await client.post(f"/api/v1/documents/{doc_id}/extract", headers=ha)
-        assert extracted.status_code == 200
-        facts = extracted.json()
-        assert facts
-        fact_id = facts[0]["id"]
+            extracted = await client_a.post(f"/api/v1/documents/{doc_id}/extract", headers=ha)
+            assert extracted.status_code == 200
+            facts = extracted.json()
+            assert facts
+            fact_id = facts[0]["id"]
 
-        assert (
-            await client.get(f"/api/v1/documents/{doc_id}/facts", headers=hb)
-        ).status_code == 404
-        assert (
-            await client.post(f"/api/v1/documents/{doc_id}/extract", headers=hb)
-        ).status_code == 404
-        assert (
-            await client.post(
+            assert (
+                await client_b.get(f"/api/v1/documents/{doc_id}/facts")
+            ).status_code == 404
+            assert (
+                await client_b.post(f"/api/v1/documents/{doc_id}/extract", headers=hb)
+            ).status_code == 404
+            assert (
+                await client_b.post(
+                    f"/api/v1/documents/facts/{fact_id}/confirm",
+                    headers=hb,
+                    json={"status": "confirmed"},
+                )
+            ).status_code == 404
+            assert (
+                await client_b.get(f"/api/v1/documents/{doc_id}/download")
+            ).status_code == 404
+
+            await client_a.post(
                 f"/api/v1/documents/facts/{fact_id}/confirm",
-                headers=hb,
+                headers=ha,
                 json={"status": "confirmed"},
             )
-        ).status_code == 404
-        assert (
-            await client.get(f"/api/v1/documents/{doc_id}/download", headers=hb)
-        ).status_code == 404
-
-        await client.post(
-            f"/api/v1/documents/facts/{fact_id}/confirm",
-            headers=ha,
-            json={"status": "confirmed"},
-        )
-        await client.put(
-            "/api/v1/profile",
-            headers=hb,
-            json={
-                "company_name": "Org B Co",
-                "country": "Kenya",
-                "sector": "Climate & environment",
-                "summary": "B summary",
-            },
-        )
-        prop_b = await client.post(
-            "/api/v1/agents/proposal",
-            headers=hb,
-            json={"opportunity_id": "opp-ev-1"},
-        )
-        assert prop_b.status_code == 200, prop_b.text
-        blob = json.dumps(prop_b.json())
-        assert "PVT-SECRET-A" not in blob
-        assert "99,000" not in blob
+            await client_b.put(
+                "/api/v1/profile",
+                headers=hb,
+                json={
+                    "company_name": "Org B Co",
+                    "country": "Kenya",
+                    "sector": "Climate & environment",
+                    "summary": "B summary",
+                },
+            )
+            prop_b = await client_b.post(
+                "/api/v1/agents/proposal",
+                headers=hb,
+                json={"opportunity_id": "opp-ev-1"},
+            )
+            assert prop_b.status_code == 200, prop_b.text
+            blob = json.dumps(prop_b.json())
+            assert "PVT-SECRET-A" not in blob
+            assert "99,000" not in blob
 
 
 @pytest.mark.asyncio
 async def test_proposal_evidence_survives_application_save_reload():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        a = await _register(client, "ev-save@example.com", "Save Org")
-        h = {"Authorization": f"Bearer {a['access_token']}"}
+        a = await register_session(client, email="ev-save@example.com", organisation_name="Save Org")
+        h = csrf_headers(a["csrf_token"])
         await client.put(
             "/api/v1/profile",
             headers=h,
@@ -248,8 +241,8 @@ async def test_proposal_evidence_survives_application_save_reload():
 async def test_validate_evidence_rejects_fabricated_and_cross_org_ids():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        a = await _register(client, "ev-val@example.com", "Val Org")
-        h = {"Authorization": f"Bearer {a['access_token']}"}
+        a = await register_session(client, email="ev-val@example.com", organisation_name="Val Org")
+        h = csrf_headers(a["csrf_token"])
         files = {
             "file": (
                 "reg.txt",
