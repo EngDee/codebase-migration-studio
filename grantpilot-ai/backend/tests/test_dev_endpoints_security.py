@@ -8,6 +8,7 @@ from app.api import dev as dev_mod
 from app.config import Settings, reload_settings
 from app.db import Base, engine, init_db
 from app.main import app
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -43,7 +44,6 @@ def test_empty_env_disables_dev_endpoints(monkeypatch):
 def test_unknown_env_disables_dev_endpoints(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_ENV", "whatever")
     monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
-    # Unknown env: seed flag must not open the door
     assert reload_settings().dev_endpoints_enabled() is False
     assert dev_mod._dev_endpoints_enabled() is False
 
@@ -119,19 +119,13 @@ async def test_seed_endpoint_404_when_production(monkeypatch):
     reload_settings()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "prod-seed@example.com",
-                "password": "password123",
-                "organisation_name": "Prod Org",
-            },
+        data = await register_session(
+            client, email="prod-seed@example.com", organisation_name="Prod Org"
         )
-        assert reg.status_code == 200, reg.text
-        token = reg.json()["access_token"]
+        headers = csrf_headers(data["csrf_token"])
         seed = await client.post(
             "/api/v1/dev/seed-e2e-opportunity",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
         )
         assert seed.status_code == 404
 
@@ -143,19 +137,13 @@ async def test_seed_endpoint_ok_in_test(monkeypatch):
     reload_settings()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "test-seed@example.com",
-                "password": "password123",
-                "organisation_name": "Test Org",
-            },
+        data = await register_session(
+            client, email="test-seed@example.com", organisation_name="Test Org"
         )
-        assert reg.status_code == 200, reg.text
-        token = reg.json()["access_token"]
+        headers = csrf_headers(data["csrf_token"])
         seed = await client.post(
             "/api/v1/dev/seed-e2e-opportunity",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=headers,
         )
         if seed.status_code == 404 and not dev_mod._dev_endpoints_enabled():
             pytest.skip("dev router not mounted in this process; gate unit-tested")

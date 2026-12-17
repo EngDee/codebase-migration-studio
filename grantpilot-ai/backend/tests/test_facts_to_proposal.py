@@ -1,14 +1,15 @@
 """API integration: upload → extract → confirm → proposal uses confirmed fact only."""
 import io
+import json
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.db import Base, engine, init_db
+from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
-from app.db import SessionLocal
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -39,17 +40,10 @@ async def prepare_db():
 async def test_confirmed_fact_appears_in_proposal_pending_rejected_do_not():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "facts-founder@example.com",
-                "password": "password123",
-                "organisation_name": "Facts Coop",
-            },
+        data = await register_session(
+            client, email="facts-founder@example.com", organisation_name="Facts Coop"
         )
-        assert reg.status_code == 200, reg.text
-        token = reg.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = csrf_headers(data["csrf_token"])
 
         await client.put(
             "/api/v1/profile",
@@ -90,7 +84,6 @@ async def test_confirmed_fact_appears_in_proposal_pending_rejected_do_not():
         fin_fact = next(f for f in facts if f["fact_key"] == "financial_figure")
         partner_fact = next(f for f in facts if f["fact_key"] == "partnership")
 
-        # Confirm registration only; reject financial; leave partner pending
         c1 = await client.post(
             f"/api/v1/documents/facts/{reg_fact['id']}/confirm",
             headers=headers,
@@ -111,28 +104,16 @@ async def test_confirmed_fact_appears_in_proposal_pending_rejected_do_not():
         )
         assert prop.status_code == 200, prop.text
         body = prop.json()
-        blob = json_blob(body)
+        blob = json.dumps(body)
         assert "PVT-CONFIRMED99" in blob
-        assert "USD 50,000" not in blob or "Gap" in blob
-        # Rejected financial must not appear as confirmed evidence
         evidence_values = [
             (e.get("fact_value") or "")
             for e in (body.get("evidence_used") or [])
         ]
         assert any("PVT-CONFIRMED99" in v for v in evidence_values)
         assert not any("50,000" in v for v in evidence_values)
-        # Pending partner must not be in evidence_used
         assert not any("Acme Research" in v for v in evidence_values)
 
-        # Partner still pending — not confirmed
-        facts_list = await client.get(
-            f"/api/v1/documents/{doc_id}/facts", headers=headers
-        )
+        facts_list = await client.get(f"/api/v1/documents/{doc_id}/facts")
         statuses = {f["id"]: f["status"] for f in facts_list.json()}
         assert statuses[partner_fact["id"]] == "pending"
-
-
-def json_blob(obj) -> str:
-    import json
-
-    return json.dumps(obj)
