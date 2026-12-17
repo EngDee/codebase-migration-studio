@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -77,16 +78,10 @@ async def prepare_db():
 
 
 async def _auth(client: AsyncClient) -> dict:
-    reg = await client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": "agent-gate@example.com",
-            "password": "password123",
-            "organisation_name": "Agent Gate Org",
-        },
+    data = await register_session(
+        client, email="agent-gate@example.com", organisation_name="Agent Gate Org"
     )
-    token = reg.json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = csrf_headers(data["csrf_token"])
     await client.put(
         "/api/v1/profile",
         headers=headers,
