@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import User
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -17,26 +18,13 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def _register(client: AsyncClient, email: str) -> str:
-    reg = await client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": email,
-            "password": "password123",
-            "organisation_name": "CMS Org",
-        },
-    )
-    assert reg.status_code == 200, reg.text
-    return reg.json()["access_token"]
-
-
 @pytest.mark.asyncio
 async def test_founder_cannot_access_platform_settings():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        token = await _register(client, "founder@example.com")
-        headers = {"Authorization": f"Bearer {token}"}
-        listed = await client.get("/api/v1/admin/settings", headers=headers)
+        data = await register_session(client, email="founder@example.com")
+        headers = csrf_headers(data["csrf_token"])
+        listed = await client.get("/api/v1/admin/settings")
         assert listed.status_code == 403
 
 
@@ -44,17 +32,16 @@ async def test_founder_cannot_access_platform_settings():
 async def test_platform_admin_settings_mask_and_update():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        token = await _register(client, "admincms@example.com")
-        # Elevate to platform admin (simulates bootstrap)
+        data = await register_session(client, email="admincms@example.com")
         async with SessionLocal() as db:
             result = await db.execute(select(User).where(User.email == "admincms@example.com"))
             user = result.scalar_one()
             user.is_platform_admin = True
             await db.commit()
 
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = csrf_headers(data["csrf_token"])
 
-        listed = await client.get("/api/v1/admin/settings", headers=headers)
+        listed = await client.get("/api/v1/admin/settings")
         assert listed.status_code == 200, listed.text
         assert listed.json()["catalog_size"] > 0
 

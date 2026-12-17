@@ -8,6 +8,7 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
 from app.models import FundingOpportunity
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -24,17 +25,12 @@ async def prepare_db():
 async def test_fixture_e2e_discovery_to_approved_communication():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "e2e-founder@example.com",
-                "password": "password123",
-                "organisation_name": "E2E Climate Coop",
-            },
+        data = await register_session(
+            client,
+            email="e2e-founder@example.com",
+            organisation_name="E2E Climate Coop",
         )
-        assert reg.status_code == 200, reg.text
-        token = reg.json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = csrf_headers(data["csrf_token"])
 
         await client.put(
             "/api/v1/profile",
@@ -54,7 +50,6 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         assert body.get("job_id"), body
         assert body.get("status") in ("accepted", "ok")
 
-        # Simulate human verification — sample cannot be used for funder email
         async with SessionLocal() as db:
             rows = list((await db.execute(select(FundingOpportunity))).scalars().all())
             assert rows
@@ -65,7 +60,7 @@ async def test_fixture_e2e_discovery_to_approved_communication():
             await db.commit()
             opp_id = rows[0].id
 
-        opps = await client.get("/api/v1/opportunities", headers=headers)
+        opps = await client.get("/api/v1/opportunities")
         assert opps.status_code == 200, opps.text
         payload = opps.json()
         items = payload if isinstance(payload, list) else (

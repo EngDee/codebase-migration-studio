@@ -2,8 +2,10 @@
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+
 from app.db import Base, engine, init_db
 from app.main import app
+from tests.auth_helpers import csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -18,21 +20,17 @@ async def prepare_db():
 async def test_register_login_and_profile_roundtrip():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        reg = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "founder-a@example.com",
-                "password": "password123",
-                "organisation_name": "Startup A",
-                "full_name": "Founder A",
-            },
+        data = await register_session(
+            client,
+            email="founder-a@example.com",
+            organisation_name="Startup A",
         )
-        assert reg.status_code == 200, reg.text
-        token_a = reg.json()["access_token"]
+        csrf = data["csrf_token"]
+        headers = csrf_headers(csrf)
 
         put = await client.put(
             "/api/v1/profile",
-            headers={"Authorization": f"Bearer {token_a}"},
+            headers=headers,
             json={
                 "company_name": "Startup A Ltd",
                 "country": "Kenya",
@@ -44,10 +42,7 @@ async def test_register_login_and_profile_roundtrip():
         assert put.status_code == 200, put.text
         assert put.json()["company_name"] == "Startup A Ltd"
 
-        got = await client.get(
-            "/api/v1/profile",
-            headers={"Authorization": f"Bearer {token_a}"},
-        )
+        got = await client.get("/api/v1/profile")
         assert got.status_code == 200
         assert got.json()["summary"] == "Private summary for A only"
 
@@ -55,52 +50,30 @@ async def test_register_login_and_profile_roundtrip():
 @pytest.mark.asyncio
 async def test_cross_tenant_profile_isolation():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        a = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "a@example.com",
-                "password": "password123",
-                "organisation_name": "Org A",
-            },
-        )
-        b = await client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": "b@example.com",
-                "password": "password123",
-                "organisation_name": "Org B",
-            },
-        )
-        assert a.status_code == 200 and b.status_code == 200
-        token_a = a.json()["access_token"]
-        token_b = b.json()["access_token"]
-        assert a.json()["organisation_id"] != b.json()["organisation_id"]
+    # Separate clients so session cookies do not overwrite each other
+    async with AsyncClient(transport=transport, base_url="http://test") as client_a:
+        async with AsyncClient(transport=transport, base_url="http://test") as client_b:
+            a = await register_session(client_a, email="a@example.com", organisation_name="Org A")
+            b = await register_session(client_b, email="b@example.com", organisation_name="Org B")
+            assert a["organisation_id"] != b["organisation_id"]
 
-        await client.put(
-            "/api/v1/profile",
-            headers={"Authorization": f"Bearer {token_a}"},
-            json={"company_name": "Secret Co A", "summary": "classified-a"},
-        )
-        await client.put(
-            "/api/v1/profile",
-            headers={"Authorization": f"Bearer {token_b}"},
-            json={"company_name": "Secret Co B", "summary": "classified-b"},
-        )
+            await client_a.put(
+                "/api/v1/profile",
+                headers=csrf_headers(a["csrf_token"]),
+                json={"company_name": "Secret Co A", "summary": "classified-a"},
+            )
+            await client_b.put(
+                "/api/v1/profile",
+                headers=csrf_headers(b["csrf_token"]),
+                json={"company_name": "Secret Co B", "summary": "classified-b"},
+            )
 
-        profile_a = await client.get(
-            "/api/v1/profile",
-            headers={"Authorization": f"Bearer {token_a}"},
-        )
-        profile_b = await client.get(
-            "/api/v1/profile",
-            headers={"Authorization": f"Bearer {token_b}"},
-        )
-        assert profile_a.json()["summary"] == "classified-a"
-        assert profile_b.json()["summary"] == "classified-b"
-        assert profile_a.json()["organisation_id"] != profile_b.json()["organisation_id"]
-        # B must never see A's company name via their own profile endpoint
-        assert profile_b.json()["company_name"] != "Secret Co A"
+            profile_a = await client_a.get("/api/v1/profile")
+            profile_b = await client_b.get("/api/v1/profile")
+            assert profile_a.json()["summary"] == "classified-a"
+            assert profile_b.json()["summary"] == "classified-b"
+            assert profile_a.json()["organisation_id"] != profile_b.json()["organisation_id"]
+            assert profile_b.json()["company_name"] != "Secret Co A"
 
 
 @pytest.mark.asyncio
