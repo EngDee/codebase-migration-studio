@@ -7,7 +7,7 @@ from pydantic_settings import SettingsConfigDict
 from app.api import dev as dev_mod
 from app.config import Settings, reload_settings
 from app.db import Base, engine, init_db
-from app.main import app
+from app.main import create_app
 from tests.auth_helpers import csrf_headers, register_session
 
 
@@ -19,10 +19,41 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
+@pytest.fixture(autouse=True)
+def _restore_settings_after_test():
+    """Clear settings cache so env monkeypatches cannot leak across tests."""
+    yield
+    reload_settings()
+
+
 def _prod_secrets(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_JWT_SECRET", "x" * 32)
     monkeypatch.setenv("GRANTPILOT_SETTINGS_ENCRYPTION_KEY", "y" * 32)
     monkeypatch.setenv("GRANTPILOT_WORKER_DATABASE_URL", "postgresql://worker:pass@localhost/gp")
+
+
+def _production_app(monkeypatch, *, e2e_seed: str = "true"):
+    """Build an application as if the process started under production."""
+    monkeypatch.setenv("GRANTPILOT_ENV", "production")
+    monkeypatch.setenv("GRANTPILOT_E2E_SEED", e2e_seed)
+    _prod_secrets(monkeypatch)
+    reload_settings()
+    application = create_app()
+    assert application is not None
+    # Route must not be registered — not merely gated at request time.
+    paths = {getattr(r, "path", None) for r in application.routes}
+    assert "/api/v1/dev/seed-e2e-opportunity" not in paths
+    return application
+
+
+def _test_app(monkeypatch):
+    monkeypatch.setenv("GRANTPILOT_ENV", "test")
+    monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
+    reload_settings()
+    application = create_app()
+    paths = {getattr(r, "path", None) for r in application.routes}
+    assert "/api/v1/dev/seed-e2e-opportunity" in paths
+    return application
 
 
 def test_missing_env_disables_dev_endpoints(monkeypatch):
@@ -113,29 +144,31 @@ def test_production_from_settings_object_without_os_environ_leak(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_seed_endpoint_404_when_production(monkeypatch):
-    monkeypatch.setenv("GRANTPILOT_ENV", "production")
-    monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
-    _prod_secrets(monkeypatch)
-    reload_settings()
-    transport = ASGITransport(app=app)
+    """Production process startup: route absent → 404 (not 401 from Secure cookies)."""
+    application = _production_app(monkeypatch, e2e_seed="true")
+    transport = ASGITransport(app=application)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        data = await register_session(
-            client, email="prod-seed@example.com", organisation_name="Prod Org"
-        )
-        headers = csrf_headers(data["csrf_token"])
+        # Unauthenticated is enough: missing route must 404 before auth.
+        seed = await client.post("/api/v1/dev/seed-e2e-opportunity")
+        assert seed.status_code == 404, seed.text
+
+
+@pytest.mark.asyncio
+async def test_seed_endpoint_absent_in_production_even_with_e2e_flag(monkeypatch):
+    application = _production_app(monkeypatch, e2e_seed="true")
+    transport = ASGITransport(app=application)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
         seed = await client.post(
             "/api/v1/dev/seed-e2e-opportunity",
-            headers=headers,
+            headers={"Origin": "http://localhost:5173", "X-CSRF-Token": "unused"},
         )
         assert seed.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_seed_endpoint_ok_in_test(monkeypatch):
-    monkeypatch.setenv("GRANTPILOT_ENV", "test")
-    monkeypatch.setenv("GRANTPILOT_E2E_SEED", "true")
-    reload_settings()
-    transport = ASGITransport(app=app)
+    application = _test_app(monkeypatch)
+    transport = ASGITransport(app=application)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         data = await register_session(
             client, email="test-seed@example.com", organisation_name="Test Org"
@@ -145,8 +178,6 @@ async def test_seed_endpoint_ok_in_test(monkeypatch):
             "/api/v1/dev/seed-e2e-opportunity",
             headers=headers,
         )
-        if seed.status_code == 404 and not dev_mod._dev_endpoints_enabled():
-            pytest.skip("dev router not mounted in this process; gate unit-tested")
         assert seed.status_code == 200, seed.text
         body = seed.json()
         assert body["id"] == "e2e-verified-climate-grant"
@@ -155,9 +186,8 @@ async def test_seed_endpoint_ok_in_test(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_seed_requires_auth(monkeypatch):
-    monkeypatch.setenv("GRANTPILOT_ENV", "test")
-    reload_settings()
-    transport = ASGITransport(app=app)
+    application = _test_app(monkeypatch)
+    transport = ASGITransport(app=application)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         seed = await client.post("/api/v1/dev/seed-e2e-opportunity")
-        assert seed.status_code in (401, 404)
+        assert seed.status_code == 401
