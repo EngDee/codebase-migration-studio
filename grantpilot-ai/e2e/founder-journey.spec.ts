@@ -8,6 +8,7 @@ const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_U
   /\/$/,
   "",
 );
+const PAGE_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:5173").replace(/\/$/, "");
 
 type ApiNote = { method: string; url: string; status: number };
 
@@ -107,20 +108,20 @@ test.describe("Founder journey", () => {
     await confirmBtn.click();
     await expect(page.getByText(/confirmed/i).first()).toBeVisible({ timeout: 15_000 });
 
-    // Seed via same browser context cookies (credentials)
-    const seedRes = await page.request.post(`${API}/api/v1/dev/seed-e2e-opportunity`);
-    const seedText = await seedRes.text();
-    // May need CSRF — if 403, fetch csrf first
-    if (seedRes.status() === 403) {
-      const csrfRes = await page.request.get(`${API}/api/v1/auth/csrf`);
-      const csrfJson = (await csrfRes.json()) as { csrf_token: string };
-      const seed2 = await page.request.post(`${API}/api/v1/dev/seed-e2e-opportunity`, {
-        headers: { "X-CSRF-Token": csrfJson.csrf_token },
-      });
-      expect(seed2.status(), await seed2.text()).toBe(200);
-    } else {
-      expect(seedRes.status(), seedText).toBe(200);
-    }
+    // Seed via browser context cookies + CSRF synchronizer + trusted Origin.
+    // page.request to the API host is cross-origin relative to the SPA; security
+    // requires both X-CSRF-Token and an Origin in GRANTPILOT_CORS_ORIGINS.
+    const csrfRes = await page.request.get(`${API}/api/v1/auth/csrf`);
+    expect(csrfRes.ok(), `csrf fetch failed: ${await csrfRes.text()}`).toBeTruthy();
+    const csrfJson = (await csrfRes.json()) as { csrf_token: string };
+    expect(csrfJson.csrf_token).toBeTruthy();
+    const seedRes = await page.request.post(`${API}/api/v1/dev/seed-e2e-opportunity`, {
+      headers: {
+        "X-CSRF-Token": csrfJson.csrf_token,
+        Origin: PAGE_ORIGIN,
+      },
+    });
+    expect(seedRes.status(), await seedRes.text()).toBe(200);
 
     await page.getByRole("button", { name: "Applications" }).click();
     await expect(page.getByTestId("application-pipeline")).toBeVisible();
