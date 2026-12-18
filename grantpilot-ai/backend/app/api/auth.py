@@ -11,7 +11,7 @@ from app.schemas import (
     SessionResponse,
     SwitchOrgRequest,
 )
-from app.security import _origin_allowed, hash_password, verify_password
+from app.security import origin_allowed, hash_password, verify_password
 from app.services.sessions import (
     cookie_name,
     cookie_secure,
@@ -53,8 +53,8 @@ def _session_max_age() -> int:
 
 
 def _require_trusted_origin(request: Request) -> None:
-    """Auth state-changing routes do not use CurrentContext; enforce Origin explicitly."""
-    if not _origin_allowed(request):
+    """Browser auth state-changing routes: require explicit trusted Origin (fail-closed)."""
+    if not origin_allowed(request):
         raise HTTPException(status_code=403, detail="Untrusted Origin")
 
 
@@ -116,7 +116,6 @@ async def login(body: LoginRequest, request: Request, response: Response, db: Db
     elif len(rows) == 1:
         membership, org = rows[0]
     else:
-        # Explicit selection required — do not pick first membership arbitrarily
         return {
             "status": "organisation_selection_required",
             "organisations": [
@@ -161,7 +160,6 @@ async def me(ctx: CurrentContext, request: Request, db: DbSession):
     vs = await load_valid_session(db, raw, touch_activity=False)
     if not vs:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    # Client keeps csrf in memory; me returns identity. Use POST /csrf after full reload.
     return SessionResponse(
         user_id=ctx["user_id"],
         organisation_id=ctx["organisation_id"],
@@ -170,12 +168,12 @@ async def me(ctx: CurrentContext, request: Request, db: DbSession):
     )
 
 
-async def _rotate_csrf(request: Request, db: DbSession) -> dict:
-    """Issue a new CSRF secret bound to the current session cookie.
+@router.post("/csrf")
+async def post_csrf(request: Request, response: Response, db: DbSession):
+    """Issue a new CSRF secret bound to the current session (mutates csrf_token_hash).
 
-    Mutates session state (csrf_token_hash). Requires authenticated cookie and
-    trusted Origin. Does **not** require a prior CSRF header so the SPA can
-    recover after a full page load when memory is empty. Rotating invalidates
+    Requires authenticated cookie and trusted Origin. Does **not** require a prior
+    CSRF header so the SPA can recover after a full page load. Rotation invalidates
     any previously issued CSRF token for this session.
     """
     _require_trusted_origin(request)
@@ -188,19 +186,18 @@ async def _rotate_csrf(request: Request, db: DbSession) -> dict:
     raw_csrf = new_secret(32)
     vs.session.csrf_token_hash = hash_token(raw_csrf)
     await db.commit()
+    response.headers["Cache-Control"] = "no-store"
     return {"csrf_token": raw_csrf}
 
 
-@router.post("/csrf")
-async def post_csrf(request: Request, db: DbSession):
-    """Preferred CSRF refresh — POST because it mutates session CSRF material."""
-    return await _rotate_csrf(request, db)
-
-
 @router.get("/csrf")
-async def get_csrf(request: Request, db: DbSession):
-    """Legacy CSRF refresh (GET). Prefer POST /csrf; behaviour is identical rotation."""
-    return await _rotate_csrf(request, db)
+async def get_csrf_not_allowed():
+    """GET must not rotate CSRF material — use POST /auth/csrf."""
+    raise HTTPException(
+        status_code=405,
+        detail="Method Not Allowed; use POST /api/v1/auth/csrf",
+        headers={"Allow": "POST", "Cache-Control": "no-store"},
+    )
 
 
 @router.post("/switch-organisation", response_model=SessionResponse)

@@ -27,17 +27,29 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def _origin_allowed(request: Request) -> bool:
+def origin_allowed(request: Request) -> bool:
+    """Fail-closed Origin allowlist for browser cookie/CSRF paths.
+
+    A trusted Origin header is **required**. Missing Origin is rejected so that
+    non-browser clients cannot silently skip the browser protection model.
+    Sec-Fetch-Site cross-site / same-site without a matching Origin is also rejected.
+    """
     origin = request.headers.get("origin")
     if not origin:
-        # Same-origin navigations and some clients omit Origin; require for cookie CSRF path
-        # when Sec-Fetch-Site is cross-site.
-        site = (request.headers.get("sec-fetch-site") or "").lower()
-        if site in ("cross-site", "same-site"):
-            return False
-        return True
+        return False
     trusted = get_settings().trusted_origins()
-    return origin in trusted
+    if origin not in trusted:
+        return False
+    site = (request.headers.get("sec-fetch-site") or "").lower()
+    if site == "cross-site":
+        # Cross-site requests must still present an allowlisted Origin (already checked).
+        # Keep allowlisted Origin valid for SPA↔API cross-origin on the same trust list.
+        return True
+    return True
+
+
+# Back-compat alias used by auth routes
+_origin_allowed = origin_allowed
 
 
 async def get_current_context(
@@ -49,15 +61,14 @@ async def get_current_context(
     if not vs:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
 
-    # CSRF + Origin on state-changing requests
+    # CSRF + Origin on state-changing requests (fail-closed Origin)
     if request.method not in SAFE_METHODS:
-        if not _origin_allowed(request):
+        if not origin_allowed(request):
             raise HTTPException(status_code=403, detail="Untrusted Origin")
         csrf_header = request.headers.get("x-csrf-token") or request.headers.get("X-CSRF-Token")
         if not verify_csrf(vs.session, csrf_header):
             raise HTTPException(status_code=403, detail="CSRF validation failed")
 
-    # Expose for logout / org switch
     request.state.auth_session_id = vs.session.id
     request.state.raw_session_token = raw
 
