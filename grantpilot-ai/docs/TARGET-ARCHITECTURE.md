@@ -1,6 +1,6 @@
 # GrantPilot AI — Official Target Architecture
 
-**Status:** Proposed target architecture, owner review required  
+**Status:** Official target product direction approved by owner; detailed engineering specification open for technical review before Sprint 2.  
 **Decision date:** 2026-12-18  
 **Applies to:** Standalone GrantPilot AI  
 **Baseline:** `feature/grantpilot-ai-portal` at `249dbdbd6c7699df1936abf412e2bfb6232ec5a2`  
@@ -220,9 +220,9 @@ Start as a modular monolith with separately deployed workers and adapter package
 
 Plans may meter organisation seats, active applications, discovery volume, document storage, AI usage, mailbox connections and portal automation runs. Institutional licensing supports multi-organisation administration with strict tenant boundaries. Do not charge success fees until legal, funder and jurisdictional restrictions are reviewed. Billing entitlements must not weaken data isolation or authorisation.
 
-## 15. Delivery gates — no Sprint 2 implementation until blueprint approval
+## 15. Delivery gates — no Sprint 2 implementation until blueprint review and acceptance
 
-1. Owner approves product scope and autonomy policy.
+1. Confirm technical details and autonomy policy against the owner's approved product direction.
 2. Architecture review resolves data model, state machine, provider integrations and threat model.
 3. Prototype walkthrough and acceptance criteria approved.
 4. API/data contracts agreed.
