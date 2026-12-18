@@ -1,7 +1,7 @@
 # Architecture Decision Record — Autonomous Funding Operations
 
 - **ID:** ADR-002
-- **Status:** Proposed; owner approval required
+- **Status:** Accepted as the official target product direction; detailed technical review and implementation gates remain required.
 - **Date:** 2026-12-18
 - **Supersedes:** No existing decision; extends the standalone GrantPilot direction
 - **Scope:** GrantPilot only
@@ -13,6 +13,8 @@ GrantPilot is intended to manage the complete grant lifecycle. The product owner
 A manual-only submission tracker does not meet this product vision. Conversely, unrestricted agents that can submit, email or accept legal terms without controls would expose applicants to duplicate submissions, unauthorised commitments, privacy breaches and funder-policy violations.
 
 ## Decision
+
+The owner has approved this autonomous end-to-end product direction. The following decisions define the target; they do not authorise live integrations or implementation without the gates below.
 
 Adopt an autonomous-by-default-for-low-risk-work, human-authorised-for-consequential-work architecture.
 
