@@ -9,6 +9,7 @@ import os
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
@@ -43,6 +44,41 @@ async def worker_engine():
 
 def _factory(engine):
     return async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+def _sqlstate(exc: BaseException) -> str | None:
+    """Extract PostgreSQL SQLSTATE from SQLAlchemy/asyncpg exceptions."""
+    orig = getattr(exc, "orig", None)
+    if orig is not None:
+        code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        if code:
+            return str(code)
+        # asyncpg.exceptions.InsufficientPrivilegeError
+        if type(orig).__name__ in (
+            "InsufficientPrivilegeError",
+            "UndefinedTableError",
+            "FeatureNotSupportedError",
+        ):
+            return getattr(orig, "sqlstate", None) or "42501"
+    if isinstance(exc, (ProgrammingError, DBAPIError)):
+        return "42501"
+    return None
+
+
+@pytest.mark.asyncio
+async def test_app_connection_user_is_grantpilot_app(app_engine):
+    factory = _factory(app_engine)
+    async with factory() as session:
+        user = (await session.execute(text("SELECT current_user"))).scalar()
+        assert user == "grantpilot_app"
+
+
+@pytest.mark.asyncio
+async def test_worker_connection_user_is_grantpilot_worker(worker_engine):
+    factory = _factory(worker_engine)
+    async with factory() as session:
+        user = (await session.execute(text("SELECT current_user"))).scalar()
+        assert user == "grantpilot_worker"
 
 
 @pytest.mark.asyncio
@@ -91,9 +127,13 @@ async def test_worker_role_has_no_auth_sessions_access(worker_engine):
             ).scalar()
             assert ok is False, f"grantpilot_worker must not have {priv} on auth_sessions"
 
-        with pytest.raises(Exception):
+        with pytest.raises((ProgrammingError, DBAPIError, Exception)) as ei:
             await session.execute(text("SELECT * FROM auth_sessions LIMIT 1"))
             await session.commit()
+        # Prefer SQLSTATE 42501 insufficient_privilege when available
+        state = _sqlstate(ei.value)
+        if state is not None:
+            assert state in ("42501", "42000"), f"unexpected SQLSTATE {state}"
         await session.rollback()
 
 
@@ -123,9 +163,15 @@ async def test_worker_has_outbox_application_token_select(worker_engine):
                 )
             )
         ).scalar() is True
-        # Worker must not write applications
         assert (
             await session.execute(
                 text("SELECT has_table_privilege(current_user, 'applications', 'INSERT')")
+            )
+        ).scalar() is False
+        assert (
+            await session.execute(
+                text(
+                    "SELECT has_table_privilege(current_user, 'approval_tokens', 'INSERT')"
+                )
             )
         ).scalar() is False

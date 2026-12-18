@@ -52,9 +52,7 @@ test.describe("Browser security", () => {
     );
     expect(session).toBeTruthy();
     expect(session!.httpOnly).toBe(true);
-    // SameSite Lax expected; Secure may be false on HTTP localhost (not production HTTPS).
     expect((session!.sameSite || "").toLowerCase()).toMatch(/lax/);
-    // Explicitly do not claim production Secure behaviour was browser-proven here.
     test.info().annotations.push({
       type: "note",
       description:
@@ -93,9 +91,8 @@ test.describe("Browser security", () => {
     expect(status).toBe(403);
   });
 
-  test("untrusted Origin on unsafe request is rejected (API client)", async ({ page }) => {
+  test("untrusted Origin on unsafe request is rejected", async ({ page }) => {
     const reg = await registerViaUi(page);
-    // page.request can set Origin independently of the page origin.
     const res = await page.request.put(`${API}/api/v1/profile`, {
       headers: {
         "X-CSRF-Token": reg.csrf_token,
@@ -107,17 +104,77 @@ test.describe("Browser security", () => {
     expect(res.status()).toBe(403);
   });
 
-  test("missing Origin with Sec-Fetch-Site cross-site is rejected", async ({ page }) => {
+  test("missing Origin on unsafe request is rejected", async ({ page }) => {
     const reg = await registerViaUi(page);
     const res = await page.request.put(`${API}/api/v1/profile`, {
       headers: {
         "X-CSRF-Token": reg.csrf_token,
-        "Sec-Fetch-Site": "cross-site",
         "Content-Type": "application/json",
       },
-      data: { company_name: "Cross" },
+      data: { company_name: "No Origin" },
     });
     expect(res.status()).toBe(403);
+  });
+
+  test("trusted Origin + valid CSRF succeeds", async ({ page }) => {
+    const reg = await registerViaUi(page);
+    const res = await page.request.put(`${API}/api/v1/profile`, {
+      headers: {
+        "X-CSRF-Token": reg.csrf_token,
+        Origin: PAGE_ORIGIN,
+        "Content-Type": "application/json",
+      },
+      data: { company_name: "Trusted Origin Co", country: "Kenya" },
+    });
+    expect(res.status()).toBe(200);
+  });
+
+  test("POST CSRF rotation invalidates prior token", async ({ page }) => {
+    const reg = await registerViaUi(page);
+    const rotated = await page.request.post(`${API}/api/v1/auth/csrf`, {
+      headers: { Origin: PAGE_ORIGIN },
+    });
+    expect(rotated.status()).toBe(200);
+    expect((rotated.headers()["cache-control"] || "").toLowerCase()).toContain("no-store");
+    const newTok = (await rotated.json()).csrf_token as string;
+    expect(newTok).toBeTruthy();
+    expect(newTok).not.toBe(reg.csrf_token);
+
+    const stale = await page.request.put(`${API}/api/v1/profile`, {
+      headers: {
+        "X-CSRF-Token": reg.csrf_token,
+        Origin: PAGE_ORIGIN,
+        "Content-Type": "application/json",
+      },
+      data: { company_name: "Stale" },
+    });
+    expect(stale.status()).toBe(403);
+
+    const ok = await page.request.put(`${API}/api/v1/profile`, {
+      headers: {
+        "X-CSRF-Token": newTok,
+        Origin: PAGE_ORIGIN,
+        "Content-Type": "application/json",
+      },
+      data: { company_name: "Rotated Ok" },
+    });
+    expect(ok.status()).toBe(200);
+  });
+
+  test("GET /auth/csrf returns 405 and does not rotate", async ({ page }) => {
+    const reg = await registerViaUi(page);
+    const getRes = await page.request.get(`${API}/api/v1/auth/csrf`);
+    expect(getRes.status()).toBe(405);
+
+    const stillValid = await page.request.put(`${API}/api/v1/profile`, {
+      headers: {
+        "X-CSRF-Token": reg.csrf_token,
+        Origin: PAGE_ORIGIN,
+        "Content-Type": "application/json",
+      },
+      data: { company_name: "GET did not rotate" },
+    });
+    expect(stillValid.status()).toBe(200);
   });
 
   test("logout revokes session; reuse fails", async ({ page }) => {
@@ -131,7 +188,6 @@ test.describe("Browser security", () => {
     }, { apiBase: API });
     expect(profileStatus).toBe(401);
 
-    // Attempt mutation with old CSRF + whatever cookie remains.
     const mutate = await page.request.put(`${API}/api/v1/profile`, {
       headers: {
         "X-CSRF-Token": reg.csrf_token,

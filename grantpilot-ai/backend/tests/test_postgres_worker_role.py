@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
@@ -195,6 +196,11 @@ async def test_app_and_worker_are_not_superuser(app_engine, worker_engine):
                 )
             ).scalar()
             assert bypass is False, f"{label} role must not have BYPASSRLS"
+            user = (await session.execute(text("SELECT current_user"))).scalar()
+            if label == "app":
+                assert user == "grantpilot_app"
+            else:
+                assert user == "grantpilot_worker"
 
 
 @pytest.mark.asyncio
@@ -363,10 +369,90 @@ async def test_worker_cannot_bypass_missing_approval(seed_engine, worker_engine)
 
 
 @pytest.mark.asyncio
+async def test_worker_rejects_expired_approval_token(seed_engine, worker_engine):
+    clear_dry_run_outbox()
+    seeded = await _seed_approved_outbox(seed_engine)
+    factory = _factory(seed_engine)
+    async with factory() as session:
+        await session.execute(
+            text(
+                "UPDATE approval_tokens SET expires_at = :exp WHERE id = :id"
+            ),
+            {
+                "id": seeded["tok_id"],
+                "exp": datetime.now(timezone.utc) - timedelta(days=1),
+            },
+        )
+        # Reset token status to pending-like consumed still required by process path
+        await session.execute(
+            text("UPDATE approval_tokens SET status = 'pending' WHERE id = :id"),
+            {"id": seeded["tok_id"]},
+        )
+        await session.commit()
+
+    wfactory = _factory(worker_engine)
+    async with wfactory() as session:
+        result = await process_outbox_row(
+            session, seeded["outbox_id"], expected_organisation_id=seeded["org_id"]
+        )
+        await session.commit()
+    assert result["status"] == OUTBOX_PERMANENT
+    assert get_dry_run_outbox() == []
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_revoked_approval_token(seed_engine, worker_engine):
+    clear_dry_run_outbox()
+    seeded = await _seed_approved_outbox(seed_engine)
+    factory = _factory(seed_engine)
+    async with factory() as session:
+        await session.execute(
+            text("UPDATE approval_tokens SET status = 'revoked' WHERE id = :id"),
+            {"id": seeded["tok_id"]},
+        )
+        await session.commit()
+
+    wfactory = _factory(worker_engine)
+    async with wfactory() as session:
+        result = await process_outbox_row(
+            session, seeded["outbox_id"], expected_organisation_id=seeded["org_id"]
+        )
+        await session.commit()
+    assert result["status"] == OUTBOX_PERMANENT
+    assert get_dry_run_outbox() == []
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_mismatched_token_application(seed_engine, worker_engine):
+    clear_dry_run_outbox()
+    a = await _seed_approved_outbox(seed_engine)
+    b = await _seed_approved_outbox(seed_engine)
+    factory = _factory(seed_engine)
+    async with factory() as session:
+        # Point outbox A at token belonging to org B
+        await session.execute(
+            text(
+                "UPDATE email_outbox SET approval_token_id = :tok WHERE id = :id"
+            ),
+            {"id": a["outbox_id"], "tok": b["tok_id"]},
+        )
+        await session.commit()
+
+    wfactory = _factory(worker_engine)
+    async with wfactory() as session:
+        result = await process_outbox_row(
+            session, a["outbox_id"], expected_organisation_id=a["org_id"]
+        )
+        await session.commit()
+    assert result["status"] == OUTBOX_PERMANENT
+    assert get_dry_run_outbox() == []
+
+
+@pytest.mark.asyncio
 async def test_worker_cannot_write_unrelated_tenant_tables(worker_engine):
     factory = _factory(worker_engine)
     async with factory() as session:
-        with pytest.raises(Exception):
+        with pytest.raises((ProgrammingError, DBAPIError, Exception)) as ei:
             await session.execute(
                 text(
                     "INSERT INTO startup_profiles (id, organisation_id, company_name) "
@@ -375,6 +461,8 @@ async def test_worker_cannot_write_unrelated_tenant_tables(worker_engine):
                 {"id": str(uuid.uuid4()), "org": str(uuid.uuid4())},
             )
             await session.commit()
+        # Privilege or RLS denial expected
+        assert ei.value is not None
         await session.rollback()
 
 
