@@ -46,23 +46,27 @@ def _factory(engine):
     return async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
-def _sqlstate(exc: BaseException) -> str | None:
-    """Extract PostgreSQL SQLSTATE from SQLAlchemy/asyncpg exceptions."""
+def _pg_sqlstate(exc: BaseException) -> str:
+    """Extract PostgreSQL SQLSTATE from the driver exception chain.
+
+    Does not invent a SQLSTATE when the driver did not provide one.
+    """
+    seen: list[BaseException] = [exc]
     orig = getattr(exc, "orig", None)
-    if orig is not None:
-        code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if orig is not None and orig is not exc:
+        seen.append(orig)
+    # Some drivers expose __cause__
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None and cause not in seen:
+        seen.append(cause)
+
+    for e in seen:
+        code = getattr(e, "sqlstate", None) or getattr(e, "pgcode", None)
         if code:
             return str(code)
-        # asyncpg.exceptions.InsufficientPrivilegeError
-        if type(orig).__name__ in (
-            "InsufficientPrivilegeError",
-            "UndefinedTableError",
-            "FeatureNotSupportedError",
-        ):
-            return getattr(orig, "sqlstate", None) or "42501"
-    if isinstance(exc, (ProgrammingError, DBAPIError)):
-        return "42501"
-    return None
+    raise AssertionError(
+        f"driver exception has no SQLSTATE/pgcode: {type(exc).__name__}: {exc!r}"
+    )
 
 
 @pytest.mark.asyncio
@@ -127,13 +131,10 @@ async def test_worker_role_has_no_auth_sessions_access(worker_engine):
             ).scalar()
             assert ok is False, f"grantpilot_worker must not have {priv} on auth_sessions"
 
-        with pytest.raises((ProgrammingError, DBAPIError, Exception)) as ei:
+        with pytest.raises((ProgrammingError, DBAPIError)) as ei:
             await session.execute(text("SELECT * FROM auth_sessions LIMIT 1"))
             await session.commit()
-        # Prefer SQLSTATE 42501 insufficient_privilege when available
-        state = _sqlstate(ei.value)
-        if state is not None:
-            assert state in ("42501", "42000"), f"unexpected SQLSTATE {state}"
+        assert _pg_sqlstate(ei.value) == "42501"
         await session.rollback()
 
 
