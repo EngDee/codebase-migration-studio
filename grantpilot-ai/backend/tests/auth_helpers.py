@@ -31,7 +31,11 @@ async def register_session(
     }
     if full_name is not None:
         body["full_name"] = full_name
-    res = await client.post("/api/v1/auth/register", json=body)
+    res = await client.post(
+        "/api/v1/auth/register",
+        json=body,
+        headers={"Origin": TRUSTED_ORIGIN},
+    )
     assert res.status_code == 200, res.text
     data = res.json()
     assert data.get("csrf_token"), "csrf_token required in session response"
@@ -49,7 +53,11 @@ async def login_session(
     body: dict = {"email": email, "password": password}
     if organisation_id:
         body["organisation_id"] = organisation_id
-    res = await client.post("/api/v1/auth/login", json=body)
+    res = await client.post(
+        "/api/v1/auth/login",
+        json=body,
+        headers={"Origin": TRUSTED_ORIGIN},
+    )
     assert res.status_code == 200, res.text
     data = res.json()
     if data.get("status") == "organisation_selection_required":
