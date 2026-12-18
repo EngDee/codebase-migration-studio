@@ -1,22 +1,37 @@
 """Production startup gate + SSRF allowlist validation."""
 import pytest
 
+from app.config import get_settings
 from app.discovery.http_fetch import _is_blocked_ip, validate_public_https_url
 from app.main import _should_create_schema_on_startup
 
 
 def test_production_disables_create_all(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_ENV", "production")
+    monkeypatch.setenv("GRANTPILOT_JWT_SECRET", "x" * 40)
+    monkeypatch.setenv("GRANTPILOT_SETTINGS_ENCRYPTION_KEY", "y" * 40)
+    monkeypatch.setenv(
+        "GRANTPILOT_DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db"
+    )
+    monkeypatch.setenv(
+        "GRANTPILOT_WORKER_DATABASE_URL", "postgresql+asyncpg://w:p@localhost/db"
+    )
+    get_settings.cache_clear()
     assert _should_create_schema_on_startup() is False
+
     monkeypatch.setenv("GRANTPILOT_ENV", "development")
+    get_settings.cache_clear()
     assert _should_create_schema_on_startup() is True
+    get_settings.cache_clear()
 
 
 def test_skip_create_all_override(monkeypatch):
     monkeypatch.setenv("GRANTPILOT_ENV", "development")
     monkeypatch.setenv("GRANTPILOT_SKIP_CREATE_ALL", "true")
+    get_settings.cache_clear()
     assert _should_create_schema_on_startup() is False
     monkeypatch.delenv("GRANTPILOT_SKIP_CREATE_ALL", raising=False)
+    get_settings.cache_clear()
 
 
 def test_production_requires_worker_database_url():

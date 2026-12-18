@@ -7,7 +7,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.db import Base, engine, init_db
 from app.main import app
-from tests.auth_helpers import csrf_headers, register_session
+from tests.auth_helpers import TRUSTED_ORIGIN, csrf_headers, register_session
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -26,6 +26,7 @@ async def test_invalid_login_rejected():
         bad = await client.post(
             "/api/v1/auth/login",
             json={"email": "user@example.com", "password": "wrong-password"},
+            headers={"Origin": TRUSTED_ORIGIN},
         )
         assert bad.status_code == 401
 
