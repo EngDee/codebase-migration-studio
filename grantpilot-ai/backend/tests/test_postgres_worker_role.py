@@ -370,23 +370,17 @@ async def test_worker_cannot_bypass_missing_approval(seed_engine, worker_engine)
 
 @pytest.mark.asyncio
 async def test_worker_rejects_expired_approval_token(seed_engine, worker_engine):
+    """Consumed token past expires_at must not authorize dispatch."""
     clear_dry_run_outbox()
     seeded = await _seed_approved_outbox(seed_engine)
     factory = _factory(seed_engine)
     async with factory() as session:
         await session.execute(
-            text(
-                "UPDATE approval_tokens SET expires_at = :exp WHERE id = :id"
-            ),
+            text("UPDATE approval_tokens SET expires_at = :exp WHERE id = :id"),
             {
                 "id": seeded["tok_id"],
                 "exp": datetime.now(timezone.utc) - timedelta(days=1),
             },
-        )
-        # Reset token status to pending-like consumed still required by process path
-        await session.execute(
-            text("UPDATE approval_tokens SET status = 'pending' WHERE id = :id"),
-            {"id": seeded["tok_id"]},
         )
         await session.commit()
 
@@ -397,6 +391,7 @@ async def test_worker_rejects_expired_approval_token(seed_engine, worker_engine)
         )
         await session.commit()
     assert result["status"] == OUTBOX_PERMANENT
+    assert result.get("detail") == "approval_token_expired"
     assert get_dry_run_outbox() == []
 
 
@@ -429,11 +424,8 @@ async def test_worker_rejects_mismatched_token_application(seed_engine, worker_e
     b = await _seed_approved_outbox(seed_engine)
     factory = _factory(seed_engine)
     async with factory() as session:
-        # Point outbox A at token belonging to org B
         await session.execute(
-            text(
-                "UPDATE email_outbox SET approval_token_id = :tok WHERE id = :id"
-            ),
+            text("UPDATE email_outbox SET approval_token_id = :tok WHERE id = :id"),
             {"id": a["outbox_id"], "tok": b["tok_id"]},
         )
         await session.commit()
@@ -461,7 +453,6 @@ async def test_worker_cannot_write_unrelated_tenant_tables(worker_engine):
                 {"id": str(uuid.uuid4()), "org": str(uuid.uuid4())},
             )
             await session.commit()
-        # Privilege or RLS denial expected
         assert ei.value is not None
         await session.rollback()
 
