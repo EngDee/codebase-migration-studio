@@ -11,7 +11,7 @@ This directory contains the owner-review package for the autonomous GrantPilot t
 
 ## Status and safety
 
-This is a **design package**, not a completed implementation or production-readiness claim. The prototype uses illustrative data and disabled external actions. No portal or mailbox is connected.
+This is the **official target design package**, not a completed implementation or production-readiness claim. The owner has approved the product direction; detailed technical acceptance is the gate before Sprint 2. The prototype uses illustrative data and disabled external actions. No portal or mailbox is connected.
 
 The architecture branch was created from the reviewed Sprint 1 baseline:
 `249dbdbd6c7699df1936abf412e2bfb6232ec5a2`.
