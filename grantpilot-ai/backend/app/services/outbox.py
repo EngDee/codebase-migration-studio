@@ -210,6 +210,13 @@ async def _verify_outbox_authorization(db: AsyncSession, row: EmailOutbox) -> st
     if token.status not in ("consumed", "delivered"):
         return f"token_status_not_usable:{token.status}"
 
+    exp = getattr(token, "expires_at", None)
+    if exp is not None:
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) >= exp:
+            return "approval_token_expired"
+
     if getattr(token, "content_digest", None):
         if token.content_digest != row.content_digest:
             return "token_content_digest_mismatch"
@@ -336,7 +343,6 @@ def dispatch_outbox_task(outbox_id: str, organisation_id: str) -> dict[str, Any]
         "true",
         "yes",
     )
-    # Tests: always process inline so CI does not require Redis
     if env == "test" or eager:
         result = send_communication(
             {"outbox_id": outbox_id, "organisation_id": organisation_id}
@@ -353,7 +359,6 @@ def dispatch_outbox_task(outbox_id: str, organisation_id: str) -> dict[str, Any]
             "outbox_id": outbox_id,
         }
     except Exception as exc:  # noqa: BLE001
-        # Broker down — leave pending for recovery dispatcher
         return {
             "dispatch": "deferred_recovery",
             "detail": str(exc)[:500],

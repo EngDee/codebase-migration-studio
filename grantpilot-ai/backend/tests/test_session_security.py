@@ -6,7 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from app.config import Settings, get_settings
 from app.db import Base, engine, init_db
 from app.main import app
-from app.services.sessions import cookie_name, cookie_secure, hash_token
+from app.services.sessions import cookie_name, cookie_secure
 from tests.auth_helpers import TRUSTED_ORIGIN, csrf_headers, register_session
 
 
@@ -258,7 +258,6 @@ async def test_get_csrf_returns_405_and_does_not_rotate():
         get_res = await client.get("/api/v1/auth/csrf")
         assert get_res.status_code == 405
 
-        # Old token still valid — GET must not have rotated the hash
         ok = await client.put(
             "/api/v1/profile",
             json={"company_name": "Still Valid"},
@@ -307,7 +306,7 @@ async def test_security_headers_present():
 async def test_cookie_helpers_non_production():
     name = cookie_name()
     assert name == "grantpilot_session"
-    assert cookie_secure() is False or isinstance(cookie_secure(), bool)
+    assert isinstance(cookie_secure(), bool)
 
 
 def test_production_cookie_settings_host_prefix_and_secure(monkeypatch):
@@ -326,21 +325,8 @@ def test_production_cookie_settings_host_prefix_and_secure(monkeypatch):
         s = Settings()
         assert s.normalized_env() == "production"
         assert s.SESSION_COOKIE_SECURE is True
-        # cookie_name/cookie_secure read get_settings(); seed production settings
         get_settings.cache_clear()
-        monkeypatch.setenv("GRANTPILOT_ENV", "production")
-        from app.services import sessions as sess_mod
-
-        # Re-read via Settings instance path used by cookie helpers
-        assert cookie_name.__wrapped__ if False else True
-        # Direct assertion on production rules documented in sessions.cookie_name
-        assert s.SESSION_COOKIE_NAME_DEV == "grantpilot_session"
-        # Production cookie name is __Host-grantpilot_session when env is production
-        from app.services.sessions import cookie_name as cn, cookie_secure as cs
-
-        get_settings.cache_clear()
-        assert cn() == "__Host-grantpilot_session"
-        assert cs() is True
+        assert cookie_name() == "__Host-grantpilot_session"
+        assert cookie_secure() is True
     finally:
         get_settings.cache_clear()
-        monkeypatch.delenv("GRANTPILOT_ENV", raising=False)
