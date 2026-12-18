@@ -287,8 +287,13 @@ export const api = {
     }
   },
   me: () => request("/api/v1/auth/me") as Promise<SessionResponse>,
+  /**
+   * Issue a fresh CSRF token bound to the current session (POST — mutates session CSRF hash).
+   * Call only when recovering after a full page load when memory has no token.
+   * Rotating invalidates any previously held CSRF token.
+   */
   csrf: async () => {
-    const res = (await request("/api/v1/auth/csrf")) as { csrf_token: string };
+    const res = (await request("/api/v1/auth/csrf", { method: "POST" })) as { csrf_token: string };
     if (res.csrf_token) setSession(res.csrf_token);
     return res;
   },

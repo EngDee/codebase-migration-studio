@@ -77,6 +77,14 @@ test.describe("Founder journey", () => {
     expect(regJson.access_token, "must not return browser access_token").toBeFalsy();
     expect(regJson.csrf_token, "csrf_token required").toBeTruthy();
 
+    // Session cookie must be present in the browser context (HttpOnly).
+    const cookies = await page.context().cookies();
+    const sessionCookie = cookies.find(
+      (c) => c.name === "grantpilot_session" || c.name === "__Host-grantpilot_session",
+    );
+    expect(sessionCookie, "session cookie missing after register").toBeTruthy();
+    expect(sessionCookie!.httpOnly).toBe(true);
+
     // No auth secrets in web storage
     const storageProbe = await page.evaluate(() => ({
       ls: { ...localStorage },
@@ -108,20 +116,43 @@ test.describe("Founder journey", () => {
     await confirmBtn.click();
     await expect(page.getByText(/confirmed/i).first()).toBeVisible({ timeout: 15_000 });
 
-    // Seed via browser context cookies + CSRF synchronizer + trusted Origin.
-    // page.request to the API host is cross-origin relative to the SPA; security
-    // requires both X-CSRF-Token and an Origin in GRANTPILOT_CORS_ORIGINS.
-    const csrfRes = await page.request.get(`${API}/api/v1/auth/csrf`);
-    expect(csrfRes.ok(), `csrf fetch failed: ${await csrfRes.text()}`).toBeTruthy();
-    const csrfJson = (await csrfRes.json()) as { csrf_token: string };
-    expect(csrfJson.csrf_token).toBeTruthy();
-    const seedRes = await page.request.post(`${API}/api/v1/dev/seed-e2e-opportunity`, {
-      headers: {
-        "X-CSRF-Token": csrfJson.csrf_token,
-        Origin: PAGE_ORIGIN,
+    // Seed through the *browser* fetch context so the same HttpOnly cookie and the
+    // SPA-aligned CSRF token (from register — never rotated via page.request GET /csrf)
+    // are used. Calling GET /auth/csrf via page.request would replace the server hash
+    // without updating the SPA in-memory token and desync subsequent SPA mutations.
+    const seedResult = await page.evaluate(
+      async ({ apiBase, csrf }) => {
+        const res = await fetch(`${apiBase}/api/v1/dev/seed-e2e-opportunity`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrf,
+          },
+        });
+        const text = await res.text();
+        return { status: res.status, text };
       },
-    });
-    expect(seedRes.status(), await seedRes.text()).toBe(200);
+      { apiBase: API, csrf: regJson.csrf_token! },
+    );
+    expect(seedResult.status, seedResult.text).toBe(200);
+
+    // Prove stale/invalid CSRF is rejected while the SPA token remains valid.
+    const staleCsrf = await page.evaluate(
+      async ({ apiBase }) => {
+        const res = await fetch(`${apiBase}/api/v1/dev/seed-e2e-opportunity`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": "definitely-not-the-session-csrf",
+          },
+        });
+        return res.status;
+      },
+      { apiBase: API },
+    );
+    expect(staleCsrf).toBe(403);
 
     await page.getByRole("button", { name: "Applications" }).click();
     await expect(page.getByTestId("application-pipeline")).toBeVisible();
@@ -130,6 +161,7 @@ test.describe("Founder journey", () => {
     await page.getByTestId("select-opportunity").selectOption({ value: "e2e-verified-climate-grant" });
     await page.getByTestId("create-application").click();
 
+    await expect(page.getByTestId("run-eligibility")).toBeVisible({ timeout: 20_000 });
     await page.getByTestId("run-eligibility").click();
     await expect(page.getByTestId("eligibility-panel")).toBeVisible({ timeout: 20_000 });
 
@@ -172,9 +204,15 @@ test.describe("Founder journey", () => {
     await page.getByRole("button", { name: /Refresh/i }).first().click();
     await expect(page.locator("body")).toContainText("GRANT-E2E-REF-42");
 
-    // Logout
+    // Logout — server-side revocation; subsequent authenticated calls fail.
     await page.getByRole("button", { name: /Sign out/i }).click();
     await expect(page.getByTestId("auth-screen")).toBeVisible({ timeout: 15_000 });
+
+    const postLogout = await page.evaluate(async ({ apiBase }) => {
+      const res = await fetch(`${apiBase}/api/v1/profile`, { credentials: "include" });
+      return res.status;
+    }, { apiBase: API });
+    expect(postLogout).toBe(401);
 
     await attachDiagnostics(page, apiNotes, consoleLines);
   });
