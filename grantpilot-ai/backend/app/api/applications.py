@@ -1,4 +1,4 @@
-"""Applications + approval workflow + gated external submit."""
+"""Applications + approval workflow + gated external submit + version freeze."""
 from __future__ import annotations
 
 import json
@@ -20,6 +20,13 @@ from app.models import (
     FundingOpportunity,
     StartupProfile,
     User,
+)
+from app.schemas import ApplicationVersionDetailOut, ApplicationVersionOut, FreezeVersionIn
+from app.services.application_versions import (
+    freeze_application_version,
+    get_version,
+    list_versions,
+    verify_version_hash,
 )
 from app.services.evidence import filter_section_evidence_after_edit, validate_evidence_refs
 from app.services.model_service import generate_proposal
@@ -64,6 +71,8 @@ class ApplicationOut(BaseModel):
 
 class ApprovalRequestIn(BaseModel):
     action: str = "external_submit"
+    application_version_id: str = Field(min_length=1)
+    package_hash: str = Field(min_length=64, max_length=64)
     to_email: str | None = None
     subject: str | None = None
     body: str | None = None
@@ -81,6 +90,8 @@ class ExternalSubmitIn(BaseModel):
         default=None,
         description="Funder portal confirmation / tracking number from human-led submit",
     )
+    application_version_id: str | None = None
+    package_hash: str | None = None
 
 
 class DraftSectionEdit(BaseModel):
@@ -171,6 +182,80 @@ async def get_application(application_id: str, ctx: CurrentContext, db: DbSessio
     return await get_org_application(db, application_id, ctx["organisation_id"])
 
 
+@router.post("/{application_id}/versions", response_model=ApplicationVersionOut)
+async def freeze_version(
+    application_id: str,
+    body: FreezeVersionIn,
+    ctx: CurrentContext,
+    db: DbSession,
+):
+    """Freeze an immutable package snapshot (evidence refs + package_hash)."""
+    org_id = ctx["organisation_id"]
+    app = await get_org_application(db, application_id, org_id)
+    if app.status not in ("draft", "pending_approval", "approved", "eligibility"):
+        raise HTTPException(status_code=400, detail="Cannot freeze application in current status")
+    version = await freeze_application_version(
+        db,
+        application=app,
+        organisation_id=org_id,
+        created_by=ctx["user_id"],
+        freeze_note=body.freeze_note,
+        declarations=body.declarations,
+    )
+    await write_audit(
+        db,
+        "application.version_freeze",
+        org_id,
+        ctx["user_id"],
+        f"{version.id}:v{version.version_number}:hash={version.package_hash}",
+    )
+    await db.commit()
+    await db.refresh(version)
+    return version
+
+
+@router.get("/{application_id}/versions", response_model=list[ApplicationVersionOut])
+async def list_application_versions(
+    application_id: str, ctx: CurrentContext, db: DbSession
+):
+    await get_org_application(db, application_id, ctx["organisation_id"])
+    return await list_versions(
+        db, application_id=application_id, organisation_id=ctx["organisation_id"]
+    )
+
+
+@router.get(
+    "/{application_id}/versions/{version_id}",
+    response_model=ApplicationVersionDetailOut,
+)
+async def get_application_version(
+    application_id: str, version_id: str, ctx: CurrentContext, db: DbSession
+):
+    await get_org_application(db, application_id, ctx["organisation_id"])
+    version = await get_version(
+        db, version_id=version_id, organisation_id=ctx["organisation_id"]
+    )
+    if version.application_id != application_id:
+        raise HTTPException(status_code=404, detail="Application version not found")
+    return version
+
+
+@router.post("/{application_id}/versions/{version_id}/verify-hash")
+async def verify_application_version_hash(
+    application_id: str, version_id: str, ctx: CurrentContext, db: DbSession
+):
+    await get_org_application(db, application_id, ctx["organisation_id"])
+    result = await verify_version_hash(
+        db, version_id=version_id, organisation_id=ctx["organisation_id"]
+    )
+    version = await get_version(
+        db, version_id=version_id, organisation_id=ctx["organisation_id"]
+    )
+    if version.application_id != application_id:
+        raise HTTPException(status_code=404, detail="Application version not found")
+    return result
+
+
 @router.post("/{application_id}/run-eligibility", response_model=ApplicationOut)
 async def run_eligibility_step(application_id: str, ctx: CurrentContext, db: DbSession):
     app = await get_org_application(db, application_id, ctx["organisation_id"])
@@ -239,7 +324,6 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
         doc_snaps,
         confirmed_facts=confirmed,
     )
-    # Revalidate any evidence ids against org confirmed facts before quality
     validated = await validate_evidence_refs(db, org_id, draft.evidence_used or [])
     draft.evidence_used = validated
     for section in draft.sections:
@@ -304,7 +388,6 @@ async def save_draft(
             body_text,
             body_unchanged=(body_text == prev_body),
         )
-        # Re-validate against confirmed org facts — drop fabricated / cross-org ids
         validated_refs = await validate_evidence_refs(db, org_id, preserved)
         sections.append(
             {
@@ -316,7 +399,6 @@ async def save_draft(
             }
         )
 
-    # Global evidence_used: keep only still-valid confirmed refs for this org
     prev_global = prev.get("evidence_used") or []
     valid_global = await validate_evidence_refs(db, org_id, prev_global)
 
@@ -394,6 +476,8 @@ async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSessi
         for g in draft.get("gaps_summary") or []:
             warnings.append(f"Draft gap: {g}")
 
+    versions = await list_versions(db, application_id=application_id, organisation_id=org_id)
+
     return {
         "application_id": app.id,
         "status": app.status,
@@ -409,14 +493,30 @@ async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSessi
         "draft": draft,
         "quality": quality,
         "documents": [
-            {"id": d.id, "filename": d.filename, "category": d.category}
+            {
+                "id": d.id,
+                "filename": d.filename,
+                "category": d.category,
+                "content_hash": d.content_hash,
+            }
             for d in docs
+        ],
+        "versions": [
+            {
+                "id": v.id,
+                "version_number": v.version_number,
+                "package_hash": v.package_hash,
+                "frozen_at": v.frozen_at.isoformat() if v.frozen_at else None,
+            }
+            for v in versions
         ],
         "warnings": warnings,
         "pending_approvals": [
             {
                 "token": t.token,
                 "action": t.action,
+                "application_version_id": t.application_version_id,
+                "package_hash": t.package_hash,
                 "expires_at": t.expires_at.isoformat() if t.expires_at else None,
             }
             for t in pending_tokens
@@ -491,6 +591,8 @@ async def request_approval(
         requested_by=ctx["user_id"],
         content_digest=content_digest,
         message_preview=message_preview,
+        application_version_id=body.application_version_id,
+        package_hash=body.package_hash,
     )
     note = await notify_founder_approval_requested(
         db,
@@ -507,7 +609,8 @@ async def request_approval(
         "application.request_approval",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"{token.id};notify={note.status};digest={content_digest or ''}",
+        f"{token.id};version={token.application_version_id};hash={token.package_hash};"
+        f"notify={note.status};digest={content_digest or ''}",
     )
     await db.commit()
     return {
@@ -515,6 +618,8 @@ async def request_approval(
         "application_status": app.status,
         "token": token.token,
         "action": token.action,
+        "application_version_id": token.application_version_id,
+        "package_hash": token.package_hash,
         "expires_at": token.expires_at.isoformat() if token.expires_at else None,
         "message_preview": message_preview,
         "content_digest": content_digest,
@@ -555,6 +660,8 @@ async def approval_decide(body: ApprovalDecideIn, ctx: CurrentContext, db: DbSes
         "token_status": row.status,
         "application_id": row.application_id,
         "application_status": app.status if app else None,
+        "application_version_id": row.application_version_id,
+        "package_hash": row.package_hash,
         "message_preview": json.loads(row.message_preview_json) if row.message_preview_json else None,
         "content_digest": row.content_digest,
     }
@@ -579,6 +686,8 @@ async def external_submit(
         application_id=application_id,
         organisation_id=ctx["organisation_id"],
         action="external_submit",
+        application_version_id=body.application_version_id,
+        package_hash=body.package_hash,
     )
     await advance_application(db, app, "submitted")
     app.submission_reference = (body.submission_reference or "").strip() or None
@@ -589,7 +698,8 @@ async def external_submit(
         "application.external_submit",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"token={token.id};ref={app.submission_reference or ''};portal_automation=false",
+        f"token={token.id};version={token.application_version_id};"
+        f"ref={app.submission_reference or ''};portal_automation=false",
     )
     await db.commit()
     await db.refresh(app)
@@ -598,6 +708,8 @@ async def external_submit(
         "application_id": app.id,
         "approval_token_id": token.id,
         "approval_token_status": "consumed",
+        "application_version_id": token.application_version_id,
+        "package_hash": token.package_hash,
         "submission_reference": app.submission_reference,
         "submitted_at": app.submitted_at.isoformat() if app.submitted_at else None,
         "portal_automation": False,

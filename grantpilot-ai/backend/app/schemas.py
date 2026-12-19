@@ -92,6 +92,7 @@ class DocumentOut(BaseModel):
     content_type: str | None = None
     category: str
     size_bytes: int
+    content_hash: str | None = None
     created_at: datetime | None = None
 
     class Config:
@@ -115,3 +116,37 @@ class DocumentFactOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ApplicationVersionOut(BaseModel):
+    id: str
+    organisation_id: str
+    application_id: str
+    version_number: int
+    status: str
+    package_hash: str
+    freeze_note: str | None = None
+    created_by: str | None = None
+    created_at: datetime | None = None
+    frozen_at: datetime | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class ApplicationVersionDetailOut(ApplicationVersionOut):
+    opportunity_snapshot_json: str | None = None
+    eligibility_snapshot_json: str | None = None
+    proposal_snapshot_json: str | None = None
+    quality_snapshot_json: str | None = None
+    budget_snapshot_json: str | None = None
+    declarations_json: str | None = None
+    generator_meta_json: str | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class FreezeVersionIn(BaseModel):
+    freeze_note: str | None = Field(default=None, max_length=500)
+    declarations: dict | None = None
