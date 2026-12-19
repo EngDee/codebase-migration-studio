@@ -69,12 +69,24 @@ async def test_external_submit_blocked_without_approval():
         assert created.status_code == 200, created.text
         app_id = created.json()["id"]
 
+        # Empty body fails schema validation (required version binding) → 422
         blocked = await client.post(
             f"/api/v1/applications/{app_id}/external-submit",
             headers=headers,
             json={},
         )
-        assert blocked.status_code in (400, 403)
+        assert blocked.status_code in (400, 403, 422)
+
+        # Explicit missing binding fields also rejected
+        blocked2 = await client.post(
+            f"/api/v1/applications/{app_id}/external-submit",
+            headers=headers,
+            json={
+                "application_version_id": "00000000-0000-0000-0000-000000000001",
+                "package_hash": "a" * 64,
+            },
+        )
+        assert blocked2.status_code in (400, 403)
     finally:
         await client.aclose()
 
