@@ -29,6 +29,7 @@ from app.services.application_versions import (
     verify_version_hash,
 )
 from app.services.evidence import filter_section_evidence_after_edit, validate_evidence_refs
+from app.services.evidence_object_integrity import verify_evidence_objects
 from app.services.model_service import generate_proposal
 from app.services.notifications import (
     notify_founder_approval_decided,
@@ -189,7 +190,14 @@ async def freeze_version(
     ctx: CurrentContext,
     db: DbSession,
 ):
-    """Freeze an immutable package snapshot (evidence refs + package_hash)."""
+    """Freeze an immutable package snapshot (evidence refs + package_hash).
+
+    R2 behaviour: when body.document_ids is provided, those org-owned documents
+    are associated to the application (application_documents) if missing and
+    included in the frozen manifest. Unselected documents are excluded.
+    When document_ids is omitted, existing application_documents associations
+    are used. Cross-organisation document ids are rejected.
+    """
     org_id = ctx["organisation_id"]
     app = await get_org_application(db, application_id, org_id)
     if app.status not in ("draft", "pending_approval", "approved", "eligibility"):
@@ -201,6 +209,7 @@ async def freeze_version(
         created_by=ctx["user_id"],
         freeze_note=body.freeze_note,
         declarations=body.declarations,
+        document_ids=body.document_ids,
     )
     await write_audit(
         db,
@@ -244,15 +253,45 @@ async def get_application_version(
 async def verify_application_version_hash(
     application_id: str, version_id: str, ctx: CurrentContext, db: DbSession
 ):
+    """Verify frozen package *manifest* hash (not underlying file bytes)."""
     await get_org_application(db, application_id, ctx["organisation_id"])
-    result = await verify_version_hash(
-        db, version_id=version_id, organisation_id=ctx["organisation_id"]
-    )
     version = await get_version(
         db, version_id=version_id, organisation_id=ctx["organisation_id"]
     )
     if version.application_id != application_id:
         raise HTTPException(status_code=404, detail="Application version not found")
+    result = await verify_version_hash(
+        db, version_id=version_id, organisation_id=ctx["organisation_id"]
+    )
+    return result
+
+
+@router.post("/{application_id}/versions/{version_id}/verify-objects")
+async def verify_application_version_objects(
+    application_id: str, version_id: str, ctx: CurrentContext, db: DbSession
+):
+    """R3: Verify underlying evidence object bytes against frozen content_hash.
+
+    Distinct from verify-hash (manifest). Checks organisation ownership,
+    application/version relationship, retrieves stored object bytes, and
+    compares SHA-256 to each frozen ApplicationVersionDocument.content_hash.
+    """
+    org_id = ctx["organisation_id"]
+    await get_org_application(db, application_id, org_id)
+    version = await get_version(db, version_id=version_id, organisation_id=org_id)
+    if version.application_id != application_id:
+        raise HTTPException(status_code=404, detail="Application version not found")
+    result = await verify_evidence_objects(
+        db, version_id=version_id, organisation_id=org_id
+    )
+    await write_audit(
+        db,
+        "application.version_verify_objects",
+        org_id,
+        ctx["user_id"],
+        f"{version_id}:all_match={result.get('all_match')}",
+    )
+    await db.commit()
     return result
 
 
