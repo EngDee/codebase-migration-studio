@@ -41,7 +41,10 @@ def _factory(engine):
 async def _seed_application_with_evidence(
     session: AsyncSession, org_id: str
 ) -> tuple[str, str, str]:
-    """Seed application + one document + one confirmed fact. Returns (app_id, doc_id, fact_id)."""
+    """Seed application + one document + one confirmed fact. Returns (app_id, doc_id, fact_id).
+
+    Associations are created by freeze_application_version when document_ids is passed.
+    """
     opp_id = str(uuid.uuid4())
     app_id = str(uuid.uuid4())
     doc_id = str(uuid.uuid4())
@@ -86,14 +89,6 @@ async def _seed_application_with_evidence(
             "VALUES (:id, :org, :doc, 'reg_number', 'REG-CONCURRENT', 'confirmed', 0.9)"
         ),
         {"id": fact_id, "org": org_id, "doc": doc_id},
-    )
-    # Associate document to application so freeze includes it
-    await session.execute(
-        text(
-            "INSERT INTO application_documents (application_id, document_id, organisation_id) "
-            "VALUES (:app, :doc, :org) ON CONFLICT DO NOTHING"
-        ),
-        {"app": app_id, "doc": doc_id, "org": org_id},
     )
     await session.commit()
     return app_id, doc_id, fact_id
