@@ -76,6 +76,43 @@ export type ApplicationRecord = {
   submitted_at?: string | null;
 };
 
+export type ApplicationVersion = {
+  id: string;
+  organisation_id: string;
+  application_id: string;
+  version_number: number;
+  status: string;
+  package_hash: string;
+  freeze_note?: string | null;
+  created_by?: string | null;
+  created_at?: string | null;
+  frozen_at?: string | null;
+};
+
+export type ManifestVerifyResult = {
+  version_id: string;
+  version_number: number;
+  stored_package_hash: string;
+  recomputed_package_hash: string;
+  matches: boolean;
+  integrity_scope: string;
+  budget_in_scope?: boolean;
+};
+
+export type ObjectVerifyResult = {
+  version_id: string;
+  integrity_scope: string;
+  all_match: boolean;
+  documents: {
+    document_id: string;
+    frozen_content_hash?: string;
+    actual_content_hash?: string;
+    filename?: string;
+    status: string;
+    matches: boolean;
+  }[];
+};
+
 export type DocumentFact = {
   id: string;
   organisation_id: string;
@@ -110,9 +147,21 @@ export type ApprovalPreview = {
     gaps_summary?: string[];
   } | null;
   quality: unknown;
-  documents: { id: string; filename: string; category: string }[];
+  documents: { id: string; filename: string; category: string; content_hash?: string | null }[];
+  versions?: {
+    id: string;
+    version_number: number;
+    package_hash: string;
+    frozen_at: string | null;
+  }[];
   warnings: string[];
-  pending_approvals: { token: string; action: string; expires_at: string | null }[];
+  pending_approvals: {
+    token: string;
+    action: string;
+    expires_at: string | null;
+    application_version_id?: string | null;
+    package_hash?: string | null;
+  }[];
   action_being_approved: string;
 };
 
@@ -142,6 +191,7 @@ export type DocumentMeta = {
   content_type: string | null;
   category: string;
   size_bytes: number;
+  content_hash?: string | null;
   created_at?: string | null;
 };
 
@@ -287,11 +337,6 @@ export const api = {
     }
   },
   me: () => request("/api/v1/auth/me") as Promise<SessionResponse>,
-  /**
-   * Issue a fresh CSRF token bound to the current session (POST — mutates session CSRF hash).
-   * Call only when recovering after a full page load when memory has no token.
-   * Rotating invalidates any previously held CSRF token.
-   */
   csrf: async () => {
     const res = (await request("/api/v1/auth/csrf", { method: "POST" })) as { csrf_token: string };
     if (res.csrf_token) setSession(res.csrf_token);
@@ -346,38 +391,110 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     }) as Promise<ApplicationRecord>,
+
+  /** Stage 2A: freeze immutable package snapshot. */
+  freezeApplicationVersion: (
+    application_id: string,
+    body?: { freeze_note?: string; document_ids?: string[]; declarations?: Record<string, unknown> },
+  ) =>
+    request(`/api/v1/applications/${application_id}/versions`, {
+      method: "POST",
+      body: JSON.stringify(body || {}),
+    }) as Promise<ApplicationVersion>,
+
+  listApplicationVersions: (application_id: string) =>
+    request(`/api/v1/applications/${application_id}/versions`) as Promise<ApplicationVersion[]>,
+
+  /** Package-manifest hash verification (not file bytes). */
+  verifyApplicationVersionHash: (application_id: string, version_id: string) =>
+    request(`/api/v1/applications/${application_id}/versions/${version_id}/verify-hash`, {
+      method: "POST",
+    }) as Promise<ManifestVerifyResult>,
+
+  /** Evidence-object byte verification (distinct from manifest). */
+  verifyApplicationVersionObjects: (application_id: string, version_id: string) =>
+    request(`/api/v1/applications/${application_id}/versions/${version_id}/verify-objects`, {
+      method: "POST",
+    }) as Promise<ObjectVerifyResult>,
+
   approvalPreview: (application_id: string) =>
     request(`/api/v1/applications/${application_id}/approval-preview`) as Promise<ApprovalPreview>,
-  requestApplicationApproval: (application_id: string, action = "external_submit") =>
+
+  /** R4: approval requires exact frozen version binding. */
+  requestApplicationApproval: (
+    application_id: string,
+    body: {
+      action?: string;
+      application_version_id: string;
+      package_hash: string;
+      to_email?: string;
+      subject?: string;
+      body?: string;
+      reply_to?: string;
+    },
+  ) =>
     request(`/api/v1/applications/${application_id}/request-approval`, {
       method: "POST",
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({
+        action: body.action || "external_submit",
+        application_version_id: body.application_version_id,
+        package_hash: body.package_hash,
+        to_email: body.to_email,
+        subject: body.subject,
+        body: body.body,
+        reply_to: body.reply_to,
+      }),
     }) as Promise<{
       application_id: string;
       application_status: string;
       token: string;
       action: string;
+      application_version_id: string;
+      package_hash: string;
       expires_at: string | null;
+      founder_notification?: { status: string; detail?: string; channel?: string };
     }>,
+
   decideApplicationApproval: (tokenValue: string, decide: "approved" | "rejected") =>
     request("/api/v1/applications/approvals/decide", {
       method: "POST",
       body: JSON.stringify({ token: tokenValue, decide }),
-    }) as Promise<{ token_status: string; application_id: string; application_status: string | null }>,
+    }) as Promise<{
+      token_status: string;
+      application_id: string;
+      application_status: string | null;
+      application_version_id?: string | null;
+      package_hash?: string | null;
+    }>,
+
+  /** R4: human-led submit recording requires exact approved version binding. */
   externalSubmitApplication: (
     application_id: string,
-    note?: string,
-    submission_reference?: string,
+    body: {
+      application_version_id: string;
+      package_hash: string;
+      note?: string;
+      submission_reference?: string;
+    },
   ) =>
     request(`/api/v1/applications/${application_id}/external-submit`, {
       method: "POST",
-      body: JSON.stringify({ note, submission_reference }),
+      body: JSON.stringify({
+        application_version_id: body.application_version_id,
+        package_hash: body.package_hash,
+        note: body.note,
+        submission_reference: body.submission_reference,
+      }),
     }) as Promise<{
       status: string;
       application_id: string;
       detail: string;
       submission_reference?: string | null;
+      application_version_id?: string | null;
+      package_hash?: string | null;
+      approval_token_status?: string;
     }>,
+
   listSaved: () => request("/api/v1/saved-opportunities") as Promise<SavedOpportunity[]>,
   saveOpportunity: (opportunity_id: string, status = "saved", notes?: string) =>
     request("/api/v1/saved-opportunities", {
