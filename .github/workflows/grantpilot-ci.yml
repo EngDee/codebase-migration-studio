@@ -42,7 +42,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Pytest
-        run: pytest -q --ignore=tests/test_postgres_rls.py --ignore=tests/test_postgres_worker_role.py --ignore=tests/test_postgres_worker_lifecycle.py --ignore=tests/test_postgres_auth_sessions.py --ignore=tests/test_postgres_audit_integrity.py
+        run: >-
+          pytest -q
+          --ignore=tests/test_postgres_rls.py
+          --ignore=tests/test_postgres_worker_role.py
+          --ignore=tests/test_postgres_worker_lifecycle.py
+          --ignore=tests/test_postgres_auth_sessions.py
+          --ignore=tests/test_postgres_audit_integrity.py
+          --ignore=tests/test_postgres_version_immutability.py
+          --ignore=tests/test_postgres_concurrent_freeze.py
 
   frontend:
     runs-on: ubuntu-latest
@@ -125,9 +133,19 @@ jobs:
                   "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app"
               )
               cur.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app")
-              # Audit is append-only for runtime roles (R3)
+              # Audit is append-only for runtime roles
               cur.execute("REVOKE UPDATE, DELETE ON audit_events FROM grantpilot_app")
               cur.execute("GRANT SELECT, INSERT ON audit_events TO grantpilot_app")
+              # Stage 2A R1: version tables append-only (no UPDATE/DELETE/TRUNCATE)
+              for t in (
+                  "application_versions",
+                  "application_version_documents",
+                  "application_version_facts",
+              ):
+                  cur.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM grantpilot_app")
+                  cur.execute(f"GRANT SELECT, INSERT ON {t} TO grantpilot_app")
+                  cur.execute(f"REVOKE ALL ON TABLE {t} FROM grantpilot_worker")
+                  cur.execute(f"GRANT SELECT ON {t} TO grantpilot_worker")
               # Worker: only outbox processing surfaces — not auth_sessions / audit
               cur.execute("GRANT SELECT, UPDATE ON email_outbox TO grantpilot_worker")
               cur.execute("GRANT SELECT ON applications TO grantpilot_worker")
@@ -147,8 +165,16 @@ jobs:
           conn.close()
           print("grants ready")
           PY
-      - name: RLS + worker + auth_sessions + audit privilege tests
-        run: pytest -q tests/test_postgres_rls.py tests/test_postgres_worker_role.py tests/test_postgres_worker_lifecycle.py tests/test_postgres_auth_sessions.py tests/test_postgres_audit_integrity.py
+      - name: RLS + worker + auth + audit + version immutability + concurrency
+        run: >-
+          pytest -q
+          tests/test_postgres_rls.py
+          tests/test_postgres_worker_role.py
+          tests/test_postgres_worker_lifecycle.py
+          tests/test_postgres_auth_sessions.py
+          tests/test_postgres_audit_integrity.py
+          tests/test_postgres_version_immutability.py
+          tests/test_postgres_concurrent_freeze.py
 
   browser-e2e:
     runs-on: ubuntu-latest
