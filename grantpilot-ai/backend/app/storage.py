@@ -6,6 +6,7 @@ Backends:
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import uuid
@@ -204,6 +205,7 @@ async def save_upload(
     doc_id = str(uuid.uuid4())
     storage_key = f"{organisation_id}/{doc_id}_{safe}"
     get_backend().put_bytes(organisation_id, storage_key, data, file.content_type)
+    content_hash = hashlib.sha256(data).hexdigest()
     return {
         "id": doc_id,
         "filename": safe,
@@ -211,6 +213,7 @@ async def save_upload(
         "category": category or "other",
         "size_bytes": len(data),
         "storage_key": storage_key,
+        "content_hash": content_hash,
     }
 
 

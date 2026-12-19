@@ -56,6 +56,7 @@ async def upload_document(
         category=meta["category"],
         size_bytes=meta["size_bytes"],
         storage_key=meta["storage_key"],
+        content_hash=meta.get("content_hash"),
     )
     db.add(doc)
     await write_audit(db, "document.upload", org_id, ctx["user_id"], meta["filename"])
