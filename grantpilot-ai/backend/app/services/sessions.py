@@ -21,8 +21,18 @@ from app.models import AuthSession, Membership, User
 _ACTIVITY_WRITE_MIN_INTERVAL = 60
 
 
+class SessionRotationError(ValueError):
+    """Raised when rotation is refused (expired, revoked, or invalid state)."""
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 def hash_token(raw: str) -> str:
@@ -61,13 +71,24 @@ async def create_session(
     user_id: str,
     organisation_id: str,
     rotated_from_id: str | None = None,
+    absolute_expires_at: datetime | None = None,
 ) -> IssuedSession:
+    """Issue a new opaque session.
+
+    When *absolute_expires_at* is provided (rotation), the replacement inherits
+    the original absolute lifetime so org-switch cannot extend it.
+    """
     settings = get_settings()
     now = _utcnow()
     raw_token = new_secret(32)
     raw_csrf = new_secret(32)
+    absolute = _as_utc(absolute_expires_at) if absolute_expires_at is not None else (
+        now + timedelta(minutes=settings.SESSION_ABSOLUTE_MINUTES)
+    )
     idle = now + timedelta(minutes=settings.SESSION_IDLE_MINUTES)
-    absolute = now + timedelta(minutes=settings.SESSION_ABSOLUTE_MINUTES)
+    # Idle must never exceed absolute
+    if idle > absolute:
+        idle = absolute
     row = AuthSession(
         token_hash=hash_token(raw_token),
         csrf_token_hash=hash_token(raw_csrf),
@@ -116,13 +137,30 @@ async def rotate_session(
     old: AuthSession,
     organisation_id: str | None = None,
 ) -> IssuedSession:
-    """Revoke old session and issue a new secret (fixation + org-switch)."""
+    """Revoke old session and issue a new secret (fixation + org-switch).
+
+    The replacement inherits *old.absolute_expires_at* so repeated rotations
+    cannot extend the original absolute lifetime. Both session and CSRF secrets
+    are rotated. Revocation and replacement share the caller's transaction
+    (atomic on commit; rolled back together on failure).
+    """
+    now = _utcnow()
+    if old.revoked_at is not None:
+        raise SessionRotationError("session already revoked")
+    abs_exp = _as_utc(old.absolute_expires_at)
+    idle_exp = _as_utc(old.idle_expires_at)
+    if now >= abs_exp:
+        raise SessionRotationError("session absolute lifetime expired")
+    if now >= idle_exp:
+        raise SessionRotationError("session idle lifetime expired")
+
     await revoke_session(db, old.id)
     return await create_session(
         db,
         user_id=old.user_id,
         organisation_id=organisation_id or old.organisation_id,
         rotated_from_id=old.id,
+        absolute_expires_at=abs_exp,
     )
 
 
@@ -150,13 +188,8 @@ async def load_valid_session(
     now = _utcnow()
     if sess.revoked_at is not None:
         return None
-    # Normalise to aware UTC for comparisons
-    idle_exp = sess.idle_expires_at
-    abs_exp = sess.absolute_expires_at
-    if idle_exp.tzinfo is None:
-        idle_exp = idle_exp.replace(tzinfo=timezone.utc)
-    if abs_exp.tzinfo is None:
-        abs_exp = abs_exp.replace(tzinfo=timezone.utc)
+    idle_exp = _as_utc(sess.idle_expires_at)
+    abs_exp = _as_utc(sess.absolute_expires_at)
     if now >= abs_exp or now >= idle_exp:
         return None
 
@@ -177,9 +210,7 @@ async def load_valid_session(
 
     if touch_activity:
         settings = get_settings()
-        last = sess.last_activity_at
-        if last.tzinfo is None:
-            last = last.replace(tzinfo=timezone.utc)
+        last = _as_utc(sess.last_activity_at)
         if (now - last).total_seconds() >= _ACTIVITY_WRITE_MIN_INTERVAL:
             new_idle = now + timedelta(minutes=settings.SESSION_IDLE_MINUTES)
             # Cap idle by absolute
