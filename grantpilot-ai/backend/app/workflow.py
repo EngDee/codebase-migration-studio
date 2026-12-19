@@ -1,4 +1,9 @@
-"""Application state machine + approval gates for external actions."""
+"""Application state machine + approval gates for external actions.
+
+Stage 2A: approval tokens bind to immutable application_version_id + package_hash.
+There is no fallback to mutable Application draft state for consume/decide paths
+that require a version-bound token.
+"""
 from __future__ import annotations
 
 import json
@@ -10,7 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Application, ApprovalToken
+from app.models import Application, ApplicationVersion, ApprovalToken
 
 TRANSITIONS: dict[str, set[str]] = {
     "discovered": {"eligibility", "rejected"},
@@ -86,6 +91,37 @@ async def advance_application(db: AsyncSession, app: Application, target: str) -
     return app
 
 
+async def _require_version_binding(
+    db: AsyncSession,
+    *,
+    organisation_id: str,
+    application_id: str,
+    application_version_id: str,
+    package_hash: str,
+) -> ApplicationVersion:
+    """Load version and enforce id + hash match; no mutable-state fallback."""
+    if not application_version_id or not package_hash:
+        raise HTTPException(
+            status_code=400,
+            detail="application_version_id and package_hash are required for approval binding",
+        )
+    version = await db.get(ApplicationVersion, application_version_id)
+    if (
+        not version
+        or version.organisation_id != organisation_id
+        or version.application_id != application_id
+    ):
+        raise HTTPException(status_code=404, detail="Application version not found")
+    if version.package_hash != package_hash.strip().lower() and version.package_hash != package_hash.strip():
+        # Accept either case; stored hashes are lowercase hex
+        if version.package_hash.lower() != package_hash.strip().lower():
+            raise HTTPException(
+                status_code=400,
+                detail="package_hash does not match the frozen application version",
+            )
+    return version
+
+
 async def issue_approval_token(
     db: AsyncSession,
     *,
@@ -95,6 +131,8 @@ async def issue_approval_token(
     ttl_hours: int = 72,
     content_digest: str | None = None,
     message_preview: dict[str, Any] | None = None,
+    application_version_id: str | None = None,
+    package_hash: str | None = None,
 ) -> ApprovalToken:
     if action not in EXTERNAL_ACTIONS and action != "approve_application":
         raise HTTPException(status_code=400, detail="Unknown approval action")
@@ -103,6 +141,16 @@ async def issue_approval_token(
             status_code=400,
             detail="Application must be in draft or pending_approval to request approval",
         )
+
+    # Stage 2A: require version binding for all new approval tokens
+    version = await _require_version_binding(
+        db,
+        organisation_id=application.organisation_id,
+        application_id=application.id,
+        application_version_id=application_version_id or "",
+        package_hash=package_hash or "",
+    )
+
     if application.status == "draft":
         assert_transition("draft", "pending_approval")
         application.status = "pending_approval"
@@ -116,6 +164,8 @@ async def issue_approval_token(
         requested_by=requested_by,
         content_digest=content_digest,
         message_preview_json=json.dumps(message_preview) if message_preview else None,
+        application_version_id=version.id,
+        package_hash=version.package_hash,
         expires_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
     )
     db.add(token)
@@ -146,6 +196,17 @@ async def decide_approval(
         row.status = "expired"
         raise HTTPException(status_code=400, detail="Approval token expired")
 
+    # Stale-version guard: if bound, stored package_hash must still match frozen version
+    if row.application_version_id and row.package_hash:
+        version = await db.get(ApplicationVersion, row.application_version_id)
+        if not version or version.organisation_id != organisation_id:
+            raise HTTPException(status_code=400, detail="Bound application version missing")
+        if version.package_hash.lower() != row.package_hash.lower():
+            raise HTTPException(
+                status_code=400,
+                detail="Approval token package_hash is stale relative to frozen version",
+            )
+
     row.status = decide
     row.decided_by = decided_by
     row.decided_at = datetime.now(timezone.utc)
@@ -170,8 +231,15 @@ async def consume_approval_for_external_action(
     organisation_id: str,
     action: str,
     content_digest: str | None = None,
+    application_version_id: str | None = None,
+    package_hash: str | None = None,
 ) -> ApprovalToken:
-    """Atomically consume one approved token — resists concurrent double-spend."""
+    """Atomically consume one approved token — resists concurrent double-spend.
+
+    When application_version_id/package_hash are supplied, the token must match
+    that binding. Tokens without version binding (legacy) are rejected for
+    external actions once Stage 2A is active.
+    """
     if action not in EXTERNAL_ACTIONS:
         raise HTTPException(status_code=400, detail="Not an external action")
 
@@ -201,6 +269,33 @@ async def consume_approval_for_external_action(
         raise HTTPException(
             status_code=403,
             detail="No approved token for this external action",
+        )
+
+    # Require version binding — no fallback to mutable application state
+    if not token.application_version_id or not token.package_hash:
+        raise HTTPException(
+            status_code=403,
+            detail="Approval token is not bound to an application version; re-request approval",
+        )
+
+    if application_version_id and token.application_version_id != application_version_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Approval token version does not match requested version",
+        )
+    if package_hash and token.package_hash.lower() != package_hash.strip().lower():
+        raise HTTPException(
+            status_code=403,
+            detail="Approval token package_hash does not match",
+        )
+
+    version = await db.get(ApplicationVersion, token.application_version_id)
+    if not version or version.organisation_id != organisation_id:
+        raise HTTPException(status_code=403, detail="Bound application version missing")
+    if version.package_hash.lower() != token.package_hash.lower():
+        raise HTTPException(
+            status_code=403,
+            detail="Stale approval: frozen package_hash no longer matches token binding",
         )
 
     expires = _as_utc(token.expires_at)
