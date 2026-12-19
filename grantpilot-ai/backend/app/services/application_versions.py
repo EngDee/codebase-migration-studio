@@ -1,14 +1,17 @@
 """Immutable application version freeze + hash verification.
 
-A frozen version captures opportunity/eligibility/proposal/quality snapshots,
-confirmed facts, and document content hashes. Approvals bind to version_id +
-package_hash only — never to mutable Application draft state.
+R2: freeze only application-associated documents and their confirmed facts.
+R5: serialize version-number allocation with SELECT FOR UPDATE on the application row.
+R6: budget_snapshot is always null in Stage 2A (out of scope).
+
+Package-hash verification recomputes the frozen *manifest* only.
+Underlying file bytes are verified separately via evidence_object_integrity.
 """
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -16,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     Application,
+    ApplicationDocument,
     ApplicationVersion,
     ApplicationVersionDocument,
     ApplicationVersionFact,
@@ -39,6 +43,24 @@ def _loads(raw: str | None) -> Any:
         return None
 
 
+async def _lock_application_for_version(
+    db: AsyncSession, application_id: str, organisation_id: str
+) -> Application:
+    """R5: lock application row so concurrent freezes serialize version numbers."""
+    result = await db.execute(
+        select(Application)
+        .where(
+            Application.id == application_id,
+            Application.organisation_id == organisation_id,
+        )
+        .with_for_update()
+    )
+    app = result.scalar_one_or_none()
+    if not app:
+        raise HTTPException(status_code=404, detail="Application not found")
+    return app
+
+
 async def _next_version_number(db: AsyncSession, application_id: str) -> int:
     result = await db.execute(
         select(func.coalesce(func.max(ApplicationVersion.version_number), 0)).where(
@@ -46,6 +68,82 @@ async def _next_version_number(db: AsyncSession, application_id: str) -> int:
         )
     )
     return int(result.scalar_one()) + 1
+
+
+async def _resolve_selected_documents(
+    db: AsyncSession,
+    *,
+    application_id: str,
+    organisation_id: str,
+    document_ids: Sequence[str] | None,
+) -> list[Document]:
+    """R2: only documents explicitly associated with this application."""
+    if document_ids is not None:
+        requested = list(dict.fromkeys([d for d in document_ids if d]))
+        if not requested:
+            return []
+        # Ensure association rows exist for requested ids (caller-authorised set)
+        existing_assoc = (
+            await db.execute(
+                select(ApplicationDocument.document_id).where(
+                    ApplicationDocument.application_id == application_id,
+                    ApplicationDocument.organisation_id == organisation_id,
+                    ApplicationDocument.document_id.in_(requested),
+                )
+            )
+        ).scalars().all()
+        assoc_set = set(existing_assoc)
+        missing_assoc = [d for d in requested if d not in assoc_set]
+        for doc_id in missing_assoc:
+            doc = await db.get(Document, doc_id)
+            if not doc or doc.organisation_id != organisation_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Document {doc_id} is not accessible in this organisation",
+                )
+            db.add(
+                ApplicationDocument(
+                    organisation_id=organisation_id,
+                    application_id=application_id,
+                    document_id=doc_id,
+                    role=doc.category or "other",
+                )
+            )
+        await db.flush()
+        ids = requested
+    else:
+        ids = list(
+            (
+                await db.execute(
+                    select(ApplicationDocument.document_id).where(
+                        ApplicationDocument.application_id == application_id,
+                        ApplicationDocument.organisation_id == organisation_id,
+                    )
+                )
+            ).scalars().all()
+        )
+
+    if not ids:
+        return []
+
+    docs = list(
+        (
+            await db.execute(
+                select(Document).where(
+                    Document.organisation_id == organisation_id,
+                    Document.id.in_(ids),
+                )
+            )
+        ).scalars().all()
+    )
+    found = {d.id for d in docs}
+    for doc_id in ids:
+        if doc_id not in found:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Document {doc_id} is not accessible in this organisation",
+            )
+    return docs
 
 
 async def freeze_application_version(
@@ -56,37 +154,44 @@ async def freeze_application_version(
     created_by: str | None = None,
     freeze_note: str | None = None,
     declarations: dict[str, Any] | None = None,
+    document_ids: Sequence[str] | None = None,
 ) -> ApplicationVersion:
-    """Snapshot current package into an append-only ApplicationVersion."""
+    """Snapshot selected application evidence into an append-only ApplicationVersion."""
     if application.organisation_id != organisation_id:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    opp = await db.get(FundingOpportunity, application.opportunity_id)
+    # R5: serialize concurrent freezes on the same application
+    app = await _lock_application_for_version(db, application.id, organisation_id)
+
+    opp = await db.get(FundingOpportunity, app.opportunity_id)
     opp_snap = opportunity_snapshot(opp)
 
-    eligibility = _loads(application.eligibility_json)
-    proposal = _loads(application.draft_json)
-    quality = _loads(application.quality_json)
+    eligibility = _loads(app.eligibility_json)
+    proposal = _loads(app.draft_json)
+    quality = _loads(app.quality_json)
 
-    docs = list(
-        (
-            await db.execute(
-                select(Document).where(Document.organisation_id == organisation_id)
-            )
-        ).scalars().all()
+    docs = await _resolve_selected_documents(
+        db,
+        application_id=app.id,
+        organisation_id=organisation_id,
+        document_ids=document_ids,
     )
-    facts = list(
-        (
-            await db.execute(
-                select(DocumentFact).where(
-                    DocumentFact.organisation_id == organisation_id,
-                    DocumentFact.status == "confirmed",
+    selected_doc_ids = {d.id for d in docs}
+
+    facts: list[DocumentFact] = []
+    if selected_doc_ids:
+        facts = list(
+            (
+                await db.execute(
+                    select(DocumentFact).where(
+                        DocumentFact.organisation_id == organisation_id,
+                        DocumentFact.status == "confirmed",
+                        DocumentFact.document_id.in_(selected_doc_ids),
+                    )
                 )
-            )
-        ).scalars().all()
-    )
+            ).scalars().all()
+        )
 
-    # Map document_id -> content_hash for fact evidence refs
     doc_hash = {d.id: (d.content_hash or "") for d in docs}
 
     doc_payload = [
@@ -110,7 +215,7 @@ async def freeze_application_version(
         for f in facts
     ]
 
-    version_number = await _next_version_number(db, application.id)
+    version_number = await _next_version_number(db, app.id)
     generator = None
     if isinstance(proposal, dict):
         generator = {
@@ -119,8 +224,9 @@ async def freeze_application_version(
             "generation_meta": proposal.get("generation_meta"),
         }
 
+    # R6: budget always null in Stage 2A
     payload = build_package_payload(
-        application_id=application.id,
+        application_id=app.id,
         organisation_id=organisation_id,
         version_number=version_number,
         opportunity=opp_snap,
@@ -138,14 +244,14 @@ async def freeze_application_version(
     now = datetime.now(timezone.utc)
     version = ApplicationVersion(
         organisation_id=organisation_id,
-        application_id=application.id,
+        application_id=app.id,
         version_number=version_number,
         status="frozen",
         package_hash=package_hash,
         opportunity_snapshot_json=json.dumps(opp_snap, ensure_ascii=False),
-        eligibility_snapshot_json=application.eligibility_json,
-        proposal_snapshot_json=application.draft_json,
-        quality_snapshot_json=application.quality_json,
+        eligibility_snapshot_json=app.eligibility_json,
+        proposal_snapshot_json=app.draft_json,
+        quality_snapshot_json=app.quality_json,
         budget_snapshot_json=None,
         declarations_json=json.dumps(declarations or {}, ensure_ascii=False),
         generator_meta_json=json.dumps(generator or {}, ensure_ascii=False),
@@ -220,7 +326,7 @@ async def verify_version_hash(
     version_id: str,
     organisation_id: str,
 ) -> dict[str, Any]:
-    """Recompute package hash from frozen snapshots and compare to stored value."""
+    """Recompute package hash from frozen *manifest* snapshots (not file bytes)."""
     version = await get_version(db, version_id=version_id, organisation_id=organisation_id)
 
     docs = list(
@@ -259,7 +365,7 @@ async def verify_version_hash(
         eligibility=eligibility if isinstance(eligibility, dict) else None,
         proposal=proposal if isinstance(proposal, dict) else None,
         quality=quality if isinstance(quality, dict) else None,
-        budget=_loads(version.budget_snapshot_json),
+        budget=None,  # R6: never treat budget as verified in Stage 2A
         declarations=declarations if isinstance(declarations, dict) else {},
         facts=[
             {
@@ -290,4 +396,6 @@ async def verify_version_hash(
         "stored_package_hash": version.package_hash,
         "recomputed_package_hash": recomputed,
         "matches": recomputed == version.package_hash,
+        "integrity_scope": "package_manifest",
+        "budget_in_scope": False,
     }
