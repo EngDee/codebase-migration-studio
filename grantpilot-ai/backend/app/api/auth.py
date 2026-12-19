@@ -13,6 +13,7 @@ from app.schemas import (
 )
 from app.security import origin_allowed, hash_password, verify_password
 from app.services.sessions import (
+    SessionRotationError,
     cookie_name,
     cookie_secure,
     create_session,
@@ -224,7 +225,10 @@ async def switch_organisation(
     if not vs:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    issued = await rotate_session(db, old=vs.session, organisation_id=body.organisation_id)
+    try:
+        issued = await rotate_session(db, old=vs.session, organisation_id=body.organisation_id)
+    except SessionRotationError:
+        raise HTTPException(status_code=401, detail="Session no longer valid for rotation")
     await write_audit(db, "auth.switch_org", body.organisation_id, ctx["user_id"])
     await db.commit()
     _set_session_cookie(response, issued.raw_token, _session_max_age())
