@@ -86,13 +86,20 @@ class ApprovalDecideIn(BaseModel):
 
 
 class ExternalSubmitIn(BaseModel):
+    """R4: human-led submit recording requires exact approved version binding."""
+
+    application_version_id: str = Field(min_length=1)
+    package_hash: str = Field(
+        min_length=64,
+        max_length=64,
+        pattern=r"^[0-9a-fA-F]{64}$",
+        description="Exact SHA-256 package hash of the approved frozen version",
+    )
     note: str | None = None
     submission_reference: str | None = Field(
         default=None,
         description="Funder portal confirmation / tracking number from human-led submit",
     )
-    application_version_id: str | None = None
-    package_hash: str | None = None
 
 
 class DraftSectionEdit(BaseModel):
@@ -503,25 +510,19 @@ async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSessi
     draft = json.loads(app.draft_json) if app.draft_json else None
     quality = json.loads(app.quality_json) if app.quality_json else None
 
-    warnings: list[str] = []
-    if eligibility:
-        warnings.extend(eligibility.get("warnings") or [])
-        for c in eligibility.get("criteria") or []:
-            if c.get("status") == "unknown":
-                warnings.append(f"Unknown criterion: {c.get('label')}")
-    if quality and not quality.get("approved_for_pending", True):
-        warnings.append("Quality review blocked pending approval")
-    if draft:
-        for g in draft.get("gaps_summary") or []:
-            warnings.append(f"Draft gap: {g}")
-
     versions = await list_versions(db, application_id=application_id, organisation_id=org_id)
+
+    warnings: list[str] = []
+    if opp and opp.verification_status != "verified":
+        warnings.append(f"Opportunity verification_status={opp.verification_status}")
+    if quality and quality.get("approved_for_pending") is False:
+        warnings.append("Quality officer blocked pending approval")
 
     return {
         "application_id": app.id,
         "status": app.status,
         "opportunity": {
-            "id": opp.id if opp else app.opportunity_id,
+            "id": opp.id if opp else None,
             "title": opp.title if opp else None,
             "funder": opp.funder if opp else None,
             "verification_status": opp.verification_status if opp else None,
@@ -545,7 +546,7 @@ async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSessi
                 "id": v.id,
                 "version_number": v.version_number,
                 "package_hash": v.package_hash,
-                "frozen_at": v.frozen_at.isoformat() if v.frozen_at else None,
+                "frozen_at": v.frozen_at.isoformat() if getattr(v, "frozen_at", None) else None,
             }
             for v in versions
         ],
@@ -554,15 +555,13 @@ async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSessi
             {
                 "token": t.token,
                 "action": t.action,
+                "expires_at": t.expires_at.isoformat() if t.expires_at else None,
                 "application_version_id": t.application_version_id,
                 "package_hash": t.package_hash,
-                "expires_at": t.expires_at.isoformat() if t.expires_at else None,
             }
             for t in pending_tokens
         ],
-        "action_being_approved": (
-            pending_tokens[0].action if pending_tokens else "external_submit"
-        ),
+        "action_being_approved": pending_tokens[0].action if pending_tokens else "external_submit",
     }
 
 
@@ -573,17 +572,13 @@ async def request_approval(
     ctx: CurrentContext,
     db: DbSession,
 ):
-    try:
-        assert_not_automated_portal_action(body.action)
-    except PermissionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
+    """Issue approval token bound to exact frozen version + package_hash (R4)."""
+    assert_not_automated_portal_action(body.action)
     app = await get_org_application(db, application_id, ctx["organisation_id"])
     opp = await db.get(FundingOpportunity, app.opportunity_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity missing")
-    for_ext = body.action in ("send_funder_email", "external_submit")
-    _gate_or_400(opp, for_external_action=for_ext)
+    _gate_or_400(opp, for_external_action=True)
 
     if app.quality_json:
         quality = json.loads(app.quality_json)

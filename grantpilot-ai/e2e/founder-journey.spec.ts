@@ -179,7 +179,66 @@ test.describe("Founder journey", () => {
     await page.getByRole("button", { name: /Refresh/i }).first().click();
     await expect(page.getByTestId("section-0")).toContainText("[Founder edit]");
 
+    // Stage 2A: freeze → verify-hash → verify-objects → request-approval with binding
+    const freezeWait = page.waitForResponse(
+      (r) =>
+        r.url().includes("/versions") &&
+        r.request().method() === "POST" &&
+        !r.url().includes("verify"),
+      { timeout: 30_000 },
+    );
+    const verifyHashWait = page.waitForResponse(
+      (r) => r.url().includes("/verify-hash") && r.request().method() === "POST",
+      { timeout: 30_000 },
+    );
+    const verifyObjectsWait = page.waitForResponse(
+      (r) => r.url().includes("/verify-objects") && r.request().method() === "POST",
+      { timeout: 30_000 },
+    );
+    const requestApprovalWait = page.waitForResponse(
+      (r) => r.url().includes("/request-approval") && r.request().method() === "POST",
+      { timeout: 30_000 },
+    );
+
     await page.getByTestId("request-approval").click();
+
+    const freezeRes = await freezeWait;
+    expect(freezeRes.status(), await freezeRes.text().catch(() => "")).toBe(200);
+    const freezeJson = (await freezeRes.json()) as {
+      id: string;
+      package_hash: string;
+      version_number: number;
+    };
+    expect(freezeJson.id).toBeTruthy();
+    expect(freezeJson.package_hash).toMatch(/^[0-9a-fA-F]{64}$/);
+    expect(freezeJson.version_number).toBeGreaterThanOrEqual(1);
+
+    const hashRes = await verifyHashWait;
+    expect(hashRes.status(), await hashRes.text().catch(() => "")).toBe(200);
+    const hashJson = (await hashRes.json()) as { matches: boolean; stored_package_hash: string };
+    expect(hashJson.matches).toBe(true);
+    expect(hashJson.stored_package_hash).toBe(freezeJson.package_hash);
+
+    const objectsRes = await verifyObjectsWait;
+    expect(objectsRes.status(), await objectsRes.text().catch(() => "")).toBe(200);
+    const objectsJson = (await objectsRes.json()) as { all_match: boolean };
+    expect(objectsJson.all_match).toBe(true);
+
+    const approvalRes = await requestApprovalWait;
+    expect(approvalRes.status(), await approvalRes.text().catch(() => "")).toBe(200);
+    const approvalJson = (await approvalRes.json()) as {
+      token: string;
+      application_version_id: string;
+      package_hash: string;
+    };
+    expect(approvalJson.token).toBeTruthy();
+    expect(approvalJson.application_version_id).toBe(freezeJson.id);
+    expect(approvalJson.package_hash).toBe(freezeJson.package_hash);
+
+    await expect(page.getByTestId("version-binding-panel")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("frozen-version-id")).toContainText(freezeJson.id);
+    await expect(page.getByTestId("frozen-package-hash")).toContainText(freezeJson.package_hash);
+
     await expect(page.getByTestId("approval-preview").or(page.getByTestId("approval-actions"))).toBeVisible({
       timeout: 20_000,
     });
@@ -199,6 +258,13 @@ test.describe("Founder journey", () => {
     await page.getByTestId("external-submit").click();
     const submitRes = await submitWait;
     expect(submitRes.status(), await submitRes.text().catch(() => "")).toBe(200);
+    const submitJson = (await submitRes.json()) as {
+      application_version_id?: string;
+      package_hash?: string;
+      detail?: string;
+    };
+    expect(submitJson.application_version_id).toBe(freezeJson.id);
+    expect(submitJson.package_hash).toBe(freezeJson.package_hash);
     await expect(page.locator(".notice")).toContainText(/Recorded as submitted/i, { timeout: 15_000 });
 
     await page.getByRole("button", { name: /Refresh/i }).first().click();
