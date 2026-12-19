@@ -44,7 +44,6 @@ class Membership(Base):
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="founder")
-    # active | revoked
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", server_default="active")
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -190,6 +189,7 @@ class Document(Base):
     category: Mapped[str] = mapped_column(String(64), default="other")
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -248,6 +248,101 @@ class Application(Base):
     )
 
 
+class ApplicationVersion(Base):
+    """Immutable frozen application package — snapshots + package_hash."""
+
+    __tablename__ = "application_versions"
+    __table_args__ = (
+        UniqueConstraint("application_id", "version_number", name="uq_application_version_number"),
+        UniqueConstraint("id", "organisation_id", name="uq_application_versions_id_org"),
+        ForeignKeyConstraint(
+            ["application_id", "organisation_id"],
+            ["applications.id", "applications.organisation_id"],
+            name="fk_application_versions_app_org",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=False, index=True
+    )
+    application_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("applications.id"), nullable=False, index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="frozen", server_default="frozen")
+    package_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    opportunity_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    eligibility_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proposal_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quality_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    declarations_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    generator_meta_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    freeze_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ApplicationVersionDocument(Base):
+    """Frozen reference to a document (and its content_hash) within a version."""
+
+    __tablename__ = "application_version_documents"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["version_id", "organisation_id"],
+            ["application_versions.id", "application_versions.organisation_id"],
+            name="fk_avd_version_org",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "organisation_id"],
+            ["documents.id", "documents.organisation_id"],
+            name="fk_avd_document_org",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=False, index=True
+    )
+    version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("application_versions.id"), nullable=False, index=True
+    )
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("documents.id"), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    role: Mapped[str] = mapped_column(String(64), nullable=False, default="other")
+
+
+class ApplicationVersionFact(Base):
+    """Frozen confirmed fact values copied at freeze time."""
+
+    __tablename__ = "application_version_facts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["version_id", "organisation_id"],
+            ["application_versions.id", "application_versions.organisation_id"],
+            name="fk_avf_version_org",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=False, index=True
+    )
+    version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("application_versions.id"), nullable=False, index=True
+    )
+    document_fact_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    document_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    fact_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    fact_value: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    page_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class ApprovalToken(Base):
     __tablename__ = "approval_tokens"
     __table_args__ = (
@@ -256,6 +351,11 @@ class ApprovalToken(Base):
             ["application_id", "organisation_id"],
             ["applications.id", "applications.organisation_id"],
             name="fk_approval_tokens_app_org",
+        ),
+        ForeignKeyConstraint(
+            ["application_version_id", "organisation_id"],
+            ["application_versions.id", "application_versions.organisation_id"],
+            name="fk_approval_tokens_version_org",
         ),
     )
 
@@ -269,6 +369,10 @@ class ApprovalToken(Base):
     decided_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     content_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     message_preview_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    application_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("application_versions.id"), nullable=True
+    )
+    package_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
