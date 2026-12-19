@@ -1,4 +1,4 @@
-"""Approval gate: external submit blocked without founder-approved token."""
+"""Approval gate: external submit blocked without founder-approved version-bound token."""
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -74,7 +74,7 @@ async def test_external_submit_blocked_without_approval():
             headers=headers,
             json={},
         )
-        assert blocked.status_code == 403
+        assert blocked.status_code in (400, 403)
     finally:
         await client.aclose()
 
@@ -98,10 +98,24 @@ async def test_full_approval_flow_allows_submit():
         assert draft.status_code == 200, draft.text
         assert draft.json()["status"] == "draft"
 
+        freeze = await client.post(
+            f"/api/v1/applications/{app_id}/versions",
+            headers=headers,
+            json={"freeze_note": "approval package"},
+        )
+        assert freeze.status_code == 200, freeze.text
+        version = freeze.json()
+        version_id = version["id"]
+        package_hash = version["package_hash"]
+
         req = await client.post(
             f"/api/v1/applications/{app_id}/request-approval",
             headers=headers,
-            json={"action": "external_submit"},
+            json={
+                "action": "external_submit",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
+            },
         )
         assert req.status_code == 200, req.text
         approval_token = req.json()["token"]
@@ -110,7 +124,10 @@ async def test_full_approval_flow_allows_submit():
         mid = await client.post(
             f"/api/v1/applications/{app_id}/external-submit",
             headers=headers,
-            json={},
+            json={
+                "application_version_id": version_id,
+                "package_hash": package_hash,
+            },
         )
         assert mid.status_code == 403
 
@@ -125,7 +142,11 @@ async def test_full_approval_flow_allows_submit():
         submitted = await client.post(
             f"/api/v1/applications/{app_id}/external-submit",
             headers=headers,
-            json={"note": "Founder confirmed package export"},
+            json={
+                "note": "Founder confirmed package export",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
+            },
         )
         assert submitted.status_code == 200, submitted.text
         assert submitted.json()["status"] == "submitted"
@@ -133,7 +154,10 @@ async def test_full_approval_flow_allows_submit():
         again = await client.post(
             f"/api/v1/applications/{app_id}/external-submit",
             headers=headers,
-            json={},
+            json={
+                "application_version_id": version_id,
+                "package_hash": package_hash,
+            },
         )
         assert again.status_code == 403
     finally:
