@@ -376,6 +376,7 @@ class ApplicationVersionFact(Base):
 class ApprovalToken(Base):
     __tablename__ = "approval_tokens"
     __table_args__ = (
+        UniqueConstraint("id", "organisation_id", name="uq_approval_tokens_id_org"),
         ForeignKeyConstraint(
             ["application_id", "organisation_id"],
             ["applications.id", "applications.organisation_id"],
@@ -389,10 +390,10 @@ class ApprovalToken(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
-    application_id: Mapped[str] = mapped_column(String(36), ForeignKey("applications.id"), nullable=False)
+    token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    application_id: Mapped[str] = mapped_column(String(36), ForeignKey("applications.id"), nullable=False, index=True)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
-    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, default="external_submit")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     requested_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     decided_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -405,3 +406,90 @@ class ApprovalToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EmailOutbox(Base):
+    """Transactional outbox for funder emails — delivered only after provider confirmation."""
+
+    __tablename__ = "email_outbox"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_email_outbox_idempotency"),
+        ForeignKeyConstraint(
+            ["application_id", "organisation_id"],
+            ["applications.id", "applications.organisation_id"],
+            name="fk_email_outbox_app_org",
+        ),
+        ForeignKeyConstraint(
+            ["approval_token_id", "organisation_id"],
+            ["approval_tokens.id", "approval_tokens.organisation_id"],
+            name="fk_email_outbox_token_org",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=False, index=True
+    )
+    application_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("applications.id"), nullable=True
+    )
+    approval_token_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("approval_tokens.id"), nullable=True
+    )
+    to_addresses_json: Mapped[str] = mapped_column(Text, nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_to: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    content_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PaymentEvent(Base):
+    __tablename__ = "payment_events"
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_event_id", name="uq_payment_provider_event"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    organisation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=True, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), nullable=False, default="received")
+    amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_secret: Mapped[bool] = mapped_column(default=False)
+    category: Mapped[str] = mapped_column(String(64), default="general")
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    action: Mapped[str] = mapped_column(String(128), nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
