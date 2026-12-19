@@ -12,6 +12,8 @@ import {
   api,
   type ApplicationRecord,
   type ApprovalPreview,
+  type ManifestVerifyResult,
+  type ObjectVerifyResult,
   type Opportunity,
 } from "./api";
 
@@ -49,6 +51,38 @@ export function ApplicationPipeline({
   const [submissionRef, setSubmissionRef] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Stage 2A immutable version binding
+  const [frozenVersionId, setFrozenVersionId] = useState<string | null>(null);
+  const [frozenPackageHash, setFrozenPackageHash] = useState<string | null>(null);
+  const [frozenVersionNumber, setFrozenVersionNumber] = useState<number | null>(null);
+  const [manifestVerify, setManifestVerify] = useState<ManifestVerifyResult | null>(null);
+  const [objectVerify, setObjectVerify] = useState<ObjectVerifyResult | null>(null);
+  const [approvedVersionId, setApprovedVersionId] = useState<string | null>(null);
+  const [approvedPackageHash, setApprovedPackageHash] = useState<string | null>(null);
+
+  function clearVersionState() {
+    setFrozenVersionId(null);
+    setFrozenPackageHash(null);
+    setFrozenVersionNumber(null);
+    setManifestVerify(null);
+    setObjectVerify(null);
+    setApprovalToken("");
+    // Keep approved binding until a new freeze replaces the package being submitted
+  }
+
+  function invalidateOnEdit() {
+    // Draft changed after freeze — prior freeze/approval must not authorize the edit
+    setFrozenVersionId(null);
+    setFrozenPackageHash(null);
+    setFrozenVersionNumber(null);
+    setManifestVerify(null);
+    setObjectVerify(null);
+    setApprovalToken("");
+    setApprovedVersionId(null);
+    setApprovedPackageHash(null);
+    setPreview(null);
+  }
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -108,6 +142,9 @@ export function ApplicationPipeline({
         return [app, ...others];
       });
       setActiveId(app.id);
+      clearVersionState();
+      setApprovedVersionId(null);
+      setApprovedPackageHash(null);
       onNotice("Application created — run eligibility next");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Create failed");
@@ -138,6 +175,7 @@ export function ApplicationPipeline({
     try {
       const app = await api.runApplicationDraft(active.id);
       setApps((prev) => prev.map((x) => (x.id === app.id ? app : x)));
+      invalidateOnEdit();
       onNotice("Draft generated (uses confirmed document facts only)");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Draft failed");
@@ -161,7 +199,8 @@ export function ApplicationPipeline({
         })),
       });
       setApps((prev) => prev.map((x) => (x.id === app.id ? app : x)));
-      onNotice("Draft edits saved");
+      invalidateOnEdit();
+      onNotice("Draft edits saved — re-freeze required before approval");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Save draft failed");
     } finally {
@@ -169,18 +208,64 @@ export function ApplicationPipeline({
     }
   }
 
+  /**
+   * Stage 2A sequence:
+   * freeze → verify-hash → verify-objects → request-approval with exact binding.
+   */
   async function requestApproval() {
     if (!active) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await api.requestApplicationApproval(active.id);
+      const docs = await api.listDocuments();
+      const documentIds = docs.map((d) => d.id);
+
+      const version = await api.freezeApplicationVersion(active.id, {
+        freeze_note: "Founder freeze for approval",
+        document_ids: documentIds,
+      });
+      setFrozenVersionId(version.id);
+      setFrozenPackageHash(version.package_hash);
+      setFrozenVersionNumber(version.version_number);
+      // New freeze invalidates prior approval binding for submit
+      setApprovedVersionId(null);
+      setApprovedPackageHash(null);
+
+      const manifest = await api.verifyApplicationVersionHash(active.id, version.id);
+      setManifestVerify(manifest);
+      if (!manifest.matches) {
+        setError(
+          `Manifest hash verification failed (stored=${manifest.stored_package_hash.slice(0, 12)}… recomputed=${manifest.recomputed_package_hash.slice(0, 12)}…). Re-freeze required.`,
+        );
+        return;
+      }
+
+      const objects = await api.verifyApplicationVersionObjects(active.id, version.id);
+      setObjectVerify(objects);
+      if (!objects.all_match) {
+        const bad = (objects.documents || []).filter((d) => !d.matches);
+        setError(
+          `Evidence object verification failed: ${bad.map((b) => `${b.filename || b.document_id}:${b.status}`).join("; ") || "mismatch"}. Do not request approval.`,
+        );
+        return;
+      }
+
+      const res = await api.requestApplicationApproval(active.id, {
+        action: "external_submit",
+        application_version_id: version.id,
+        package_hash: version.package_hash,
+      });
       setApprovalToken(res.token);
+      setApprovedVersionId(res.application_version_id || version.id);
+      setApprovedPackageHash(res.package_hash || version.package_hash);
+
       const prev = await api.approvalPreview(res.application_id);
       setPreview(prev);
       await load();
       setActiveId(res.application_id);
-      onNotice("Approval requested — review the package below, then approve");
+      onNotice(
+        `Approval requested for version v${version.version_number} · hash ${version.package_hash.slice(0, 12)}…`,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Approval request failed");
     } finally {
@@ -197,6 +282,12 @@ export function ApplicationPipeline({
       setPreview(prev);
       if (prev.pending_approvals[0]) {
         setApprovalToken(prev.pending_approvals[0].token);
+        if (prev.pending_approvals[0].application_version_id) {
+          setFrozenVersionId(prev.pending_approvals[0].application_version_id);
+        }
+        if (prev.pending_approvals[0].package_hash) {
+          setFrozenPackageHash(prev.pending_approvals[0].package_hash);
+        }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Preview failed");
@@ -209,14 +300,35 @@ export function ApplicationPipeline({
     const tokenValue =
       approvalToken.trim() || preview?.pending_approvals?.[0]?.token || "";
     if (!tokenValue) {
-      setError("No pending approval token — request approval first");
+      setError("No pending approval token — freeze and request approval first");
       return;
     }
     setBusy(true);
     setError(null);
     try {
       const res = await api.decideApplicationApproval(tokenValue, decision);
-      onNotice(`Approval ${decision} · application ${res.application_status}`);
+      if (decision === "approved") {
+        const vid =
+          res.application_version_id ||
+          frozenVersionId ||
+          preview?.pending_approvals?.[0]?.application_version_id ||
+          null;
+        const ph =
+          res.package_hash ||
+          frozenPackageHash ||
+          preview?.pending_approvals?.[0]?.package_hash ||
+          null;
+        setApprovedVersionId(vid);
+        setApprovedPackageHash(ph);
+        onNotice(
+          `Approval approved · application ${res.application_status}` +
+            (vid ? ` · version ${vid.slice(0, 8)}` : ""),
+        );
+      } else {
+        setApprovedVersionId(null);
+        setApprovedPackageHash(null);
+        onNotice(`Approval rejected · application ${res.application_status}`);
+      }
       await load();
       if (res.application_id) setActiveId(res.application_id);
       setPreview(null);
@@ -229,19 +341,33 @@ export function ApplicationPipeline({
 
   async function externalSubmit() {
     if (!active) return;
+    const versionId = approvedVersionId || frozenVersionId;
+    const packageHash = approvedPackageHash || frozenPackageHash;
+    if (!versionId || !packageHash) {
+      setError(
+        "No approved version binding — freeze, verify, request approval, and approve before recording submission",
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const res = await api.externalSubmitApplication(
-        active.id,
-        "Human-led portal submit recorded",
-        submissionRef.trim() || undefined,
+      const res = await api.externalSubmitApplication(active.id, {
+        application_version_id: versionId,
+        package_hash: packageHash,
+        note: "Human-led portal submit recorded",
+        submission_reference: submissionRef.trim() || undefined,
+      });
+      onNotice(
+        res.detail +
+          (res.application_version_id
+            ? ` · version ${res.application_version_id.slice(0, 8)}`
+            : ""),
       );
-      onNotice(res.detail);
       await load();
       setActiveId(active.id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Submit blocked — need approved token");
+      setError(e instanceof Error ? e.message : "Submit blocked — need approved version-bound token");
     } finally {
       setBusy(false);
     }
@@ -276,9 +402,10 @@ export function ApplicationPipeline({
       <div className="page-heading">
         <div>
           <div className="eyebrow">APPLICATION PIPELINE</div>
-          <h1>Eligibility → draft → approval</h1>
+          <h1>Eligibility → draft → freeze → approval</h1>
           <p>
-            Structured steps with human approval before any external submit. No automated portal posting.
+            Structured steps with immutable version binding and human approval before any external
+            submit. No automated portal posting.
           </p>
         </div>
         <button className="secondary-button" type="button" onClick={() => void load()} disabled={busy}>
@@ -287,7 +414,7 @@ export function ApplicationPipeline({
       </div>
 
       {error && (
-        <div className="demo-warning" role="alert">
+        <div className="demo-warning" role="alert" data-testid="pipeline-error">
           <Activity size={17} />
           <div>
             <b>Error</b>
@@ -341,7 +468,12 @@ export function ApplicationPipeline({
               key={a.id}
               type="button"
               className={a.id === (active?.id || "") ? "primary-button" : "secondary-button"}
-              onClick={() => setActiveId(a.id)}
+              onClick={() => {
+                setActiveId(a.id);
+                clearVersionState();
+                setApprovedVersionId(null);
+                setApprovedPackageHash(null);
+              }}
             >
               {a.status} · {a.id.slice(0, 8)}
             </button>
@@ -398,13 +530,47 @@ export function ApplicationPipeline({
                 data-testid="request-approval"
                 onClick={() => void requestApproval()}
               >
-                3. Request approval
+                3. Freeze, verify & request approval
               </button>
               <button className="secondary-button" type="button" disabled={busy} onClick={() => void loadPreview()}>
                 Open approval package
               </button>
             </div>
           </div>
+
+          {(frozenVersionId || approvedVersionId) && (
+            <div className="form-card" style={{ marginBottom: 16 }} data-testid="version-binding-panel">
+              <h3 style={{ fontSize: 14 }}>Immutable version binding</h3>
+              {frozenVersionId && (
+                <p style={{ fontSize: 12 }} data-testid="frozen-version-id">
+                  Frozen version: <code>{frozenVersionId}</code>
+                  {frozenVersionNumber != null ? ` (v${frozenVersionNumber})` : ""}
+                </p>
+              )}
+              {frozenPackageHash && (
+                <p style={{ fontSize: 12 }} data-testid="frozen-package-hash">
+                  Package hash: <code>{frozenPackageHash}</code>
+                </p>
+              )}
+              {manifestVerify && (
+                <p style={{ fontSize: 12 }} data-testid="manifest-verify-result">
+                  Manifest verify ({manifestVerify.integrity_scope}):{" "}
+                  <b>{manifestVerify.matches ? "match" : "MISMATCH"}</b>
+                </p>
+              )}
+              {objectVerify && (
+                <p style={{ fontSize: 12 }} data-testid="object-verify-result">
+                  Evidence-object verify ({objectVerify.integrity_scope}):{" "}
+                  <b>{objectVerify.all_match ? "all match" : "FAILED"}</b>
+                </p>
+              )}
+              {approvedVersionId && (
+                <p style={{ fontSize: 12 }} data-testid="approved-version-id">
+                  Approved for submit: <code>{approvedVersionId}</code>
+                </p>
+              )}
+            </div>
+          )}
 
           {eligibility && (
             <div className="form-card" style={{ marginBottom: 16 }} data-testid="eligibility-panel">
@@ -468,7 +634,7 @@ export function ApplicationPipeline({
                 <p style={{ fontSize: 12, marginTop: 8 }}>Overall gaps: {draft?.gaps_summary?.join("; ")}</p>
               )}
               <div className="form-actions">
-                <span>Section-level edits are audited</span>
+                <span>Edits after freeze require a new freeze and approval</span>
                 <button
                   className="primary-button"
                   type="button"
@@ -513,6 +679,11 @@ export function ApplicationPipeline({
                   : ""}
               </p>
               <p style={{ fontSize: 12 }}>Action: <b>{preview.action_being_approved}</b></p>
+              {preview.pending_approvals[0]?.application_version_id && (
+                <p style={{ fontSize: 12 }}>
+                  Bound version: <code>{preview.pending_approvals[0].application_version_id}</code>
+                </p>
+              )}
               {(preview.warnings || []).length > 0 && (
                 <ul style={{ fontSize: 12, paddingLeft: 18 }}>
                   {preview.warnings.map((w) => (
@@ -534,7 +705,10 @@ export function ApplicationPipeline({
               </div>
               <div>
                 <h3>Founder approval & human-led submission</h3>
-                <p>Review the package, approve, then record the funder reference you received.</p>
+                <p>
+                  Review the frozen package, approve the exact version, then record the funder
+                  reference from your human-led portal submit.
+                </p>
               </div>
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
