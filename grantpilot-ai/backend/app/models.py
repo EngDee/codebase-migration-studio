@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -180,6 +180,7 @@ class SavedOpportunity(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (UniqueConstraint("id", "organisation_id", name="uq_documents_id_org"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False, index=True)
@@ -196,6 +197,13 @@ class DocumentFact(Base):
     """Candidate fact extracted from evidence; important keys need founder confirmation."""
 
     __tablename__ = "document_facts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "organisation_id"],
+            ["documents.id", "documents.organisation_id"],
+            name="fk_document_facts_doc_org",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     organisation_id: Mapped[str] = mapped_column(
@@ -220,6 +228,7 @@ class Application(Base):
     __tablename__ = "applications"
     __table_args__ = (
         UniqueConstraint("organisation_id", "opportunity_id", name="uq_application_org_opp"),
+        UniqueConstraint("id", "organisation_id", name="uq_applications_id_org"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -241,6 +250,14 @@ class Application(Base):
 
 class ApprovalToken(Base):
     __tablename__ = "approval_tokens"
+    __table_args__ = (
+        UniqueConstraint("id", "organisation_id", name="uq_approval_tokens_id_org"),
+        ForeignKeyConstraint(
+            ["application_id", "organisation_id"],
+            ["applications.id", "applications.organisation_id"],
+            name="fk_approval_tokens_app_org",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
@@ -261,12 +278,30 @@ class EmailOutbox(Base):
     """Transactional outbox for funder emails — delivered only after provider confirmation."""
 
     __tablename__ = "email_outbox"
-    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_email_outbox_idempotency"),)
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_email_outbox_idempotency"),
+        ForeignKeyConstraint(
+            ["application_id", "organisation_id"],
+            ["applications.id", "applications.organisation_id"],
+            name="fk_email_outbox_app_org",
+        ),
+        ForeignKeyConstraint(
+            ["approval_token_id", "organisation_id"],
+            ["approval_tokens.id", "approval_tokens.organisation_id"],
+            name="fk_email_outbox_token_org",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    organisation_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    application_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    approval_token_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    organisation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=False, index=True
+    )
+    application_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("applications.id"), nullable=True
+    )
+    approval_token_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("approval_tokens.id"), nullable=True
+    )
     to_addresses_json: Mapped[str] = mapped_column(Text, nullable=False)
     subject: Mapped[str] = mapped_column(String(200), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
@@ -291,7 +326,9 @@ class PaymentEvent(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     provider_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    organisation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("organisations.id"), nullable=True, index=True
+    )
     event_type: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(64), nullable=False, default="received")
     amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
