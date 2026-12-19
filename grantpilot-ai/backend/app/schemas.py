@@ -150,3 +150,7 @@ class ApplicationVersionDetailOut(ApplicationVersionOut):
 class FreezeVersionIn(BaseModel):
     freeze_note: str | None = Field(default=None, max_length=500)
     declarations: dict | None = None
+    document_ids: list[str] | None = Field(
+        default=None,
+        description="Optional explicit document ids to include; otherwise uses application_documents associations",
+    )
