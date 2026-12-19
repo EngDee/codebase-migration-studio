@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
@@ -77,6 +77,22 @@ async def _set_org(session: AsyncSession, org_id: str) -> None:
         text("SELECT set_config('app.current_org_id', :org, false)"),
         {"org": org_id},
     )
+
+
+def _pg_sqlstate(exc: BaseException) -> str | None:
+    """Best-effort PostgreSQL SQLSTATE from driver exception chain."""
+    seen: list[BaseException] = [exc]
+    orig = getattr(exc, "orig", None)
+    if orig is not None and orig is not exc:
+        seen.append(orig)
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None and cause not in seen:
+        seen.append(cause)
+    for e in seen:
+        code = getattr(e, "sqlstate", None) or getattr(e, "pgcode", None)
+        if code:
+            return str(code)
+    return None
 
 
 async def _seed_approved_outbox(seed_engine, *, org_id: str | None = None) -> dict:
@@ -419,25 +435,56 @@ async def test_worker_rejects_revoked_approval_token(seed_engine, worker_engine)
 
 @pytest.mark.asyncio
 async def test_worker_rejects_mismatched_token_application(seed_engine, worker_engine):
+    """Cross-org approval_token on outbox is rejected by composite FK (R4).
+
+    fk_email_outbox_token_org requires (approval_token_id, organisation_id)
+    to match approval_tokens. Attaching another tenant's token must fail at
+    the database — not reach application-layer permanent failure.
+    """
     clear_dry_run_outbox()
     a = await _seed_approved_outbox(seed_engine)
     b = await _seed_approved_outbox(seed_engine)
     factory = _factory(seed_engine)
     async with factory() as session:
-        await session.execute(
-            text("UPDATE email_outbox SET approval_token_id = :tok WHERE id = :id"),
-            {"id": a["outbox_id"], "tok": b["tok_id"]},
-        )
-        await session.commit()
+        with pytest.raises((IntegrityError, DBAPIError)) as ei:
+            await session.execute(
+                text(
+                    "UPDATE email_outbox SET approval_token_id = :tok WHERE id = :id"
+                ),
+                {"id": a["outbox_id"], "tok": b["tok_id"]},
+            )
+            await session.commit()
 
+        sqlstate = _pg_sqlstate(ei.value)
+        msg = f"{ei.value!s} {getattr(ei.value, 'orig', '')!s}".lower()
+        assert sqlstate == "23503" or "foreign key" in msg or "fk_email_outbox_token_org" in msg, (
+            f"expected FK violation, got sqlstate={sqlstate!r} exc={ei.value!r}"
+        )
+        await session.rollback()
+
+        # Original valid association must remain intact after failed UPDATE
+        row = (
+            await session.execute(
+                text(
+                    "SELECT approval_token_id, organisation_id, status "
+                    "FROM email_outbox WHERE id = :id"
+                ),
+                {"id": a["outbox_id"]},
+            )
+        ).one()
+        assert row[0] == a["tok_id"]
+        assert row[1] == a["org_id"]
+        assert row[2] == "pending"
+
+    # Worker still processes a correctly associated approval token
     wfactory = _factory(worker_engine)
     async with wfactory() as session:
         result = await process_outbox_row(
             session, a["outbox_id"], expected_organisation_id=a["org_id"]
         )
         await session.commit()
-    assert result["status"] == OUTBOX_PERMANENT
-    assert get_dry_run_outbox() == []
+    assert result["status"] in (OUTBOX_DELIVERED, "delivered", "dry_run")
+    assert len(get_dry_run_outbox()) >= 1
 
 
 @pytest.mark.asyncio
