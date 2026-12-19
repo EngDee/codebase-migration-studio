@@ -23,6 +23,9 @@ class FollowUpEmailIn(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=10, max_length=20000)
     reply_to: EmailStr | None = None
+    # R4: consume requires exact frozen version binding (no unbound fallback)
+    application_version_id: str = Field(min_length=1)
+    package_hash: str = Field(min_length=64, max_length=64)
     # retained for API compat; funder email always goes through outbox after commit
     use_queue: bool = True
 
@@ -68,6 +71,8 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         organisation_id=ctx["organisation_id"],
         action="send_funder_email",
         content_digest=content_digest,
+        application_version_id=body.application_version_id,
+        package_hash=body.package_hash,
     )
 
     idem = f"funder-email:{token.id}:{content_digest[:24]}"
@@ -89,7 +94,8 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         "communication.follow_up.enqueued",
         ctx["organisation_id"],
         ctx["user_id"],
-        f"to={body.to_email};token={token.id};outbox={outbox.id};digest={content_digest[:16]}",
+        f"to={body.to_email};token={token.id};outbox={outbox.id};digest={content_digest[:16]};"
+        f"version={token.application_version_id}",
     )
     # CRITICAL: commit token consume + outbox insert before any dispatch/send
     await db.commit()
@@ -125,6 +131,8 @@ async def send_follow_up(body: FollowUpEmailIn, ctx: CurrentContext, db: DbSessi
         "subject": final["subject"],
         "approval_token_id": token.id,
         "approval_token_status": "consumed",
+        "application_version_id": token.application_version_id,
+        "package_hash": token.package_hash,
         "content_digest": content_digest,
         "application_id": app.id,
         "dry_run": inline.get("dry_run"),
