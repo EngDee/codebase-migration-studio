@@ -1,0 +1,206 @@
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app import storage as storage_service
+from app.deps import CurrentContext, DbSession, write_audit
+from app.models import Document, DocumentFact
+from app.schemas import DocumentFactOut, DocumentOut
+from app.services.document_facts import EXTRACTOR_VERSION, extract_facts_from_bytes
+
+router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
+
+IMPORTANT_FACT_KEYS = frozenset(
+    {
+        "registration_number",
+        "financial_figure",
+        "partnership",
+        "year_founded",
+    }
+)
+
+
+class ConfirmFactBody(BaseModel):
+    status: str = Field(pattern="^(confirmed|rejected)$")
+
+
+@router.get("", response_model=list[DocumentOut])
+async def list_documents(ctx: CurrentContext, db: DbSession):
+    org_id = ctx["organisation_id"]
+    result = await db.execute(
+        select(Document)
+        .where(Document.organisation_id == org_id)
+        .order_by(Document.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+@router.post("", response_model=DocumentOut)
+async def upload_document(
+    ctx: CurrentContext,
+    db: DbSession,
+    file: UploadFile = File(...),
+    category: str = Form("other"),
+):
+    org_id = ctx["organisation_id"]
+    meta = await storage_service.save_upload(org_id, file, category=category)
+    doc = Document(
+        id=meta["id"],
+        organisation_id=org_id,
+        uploaded_by=ctx["user_id"],
+        filename=meta["filename"],
+        content_type=meta["content_type"],
+        category=meta["category"],
+        size_bytes=meta["size_bytes"],
+        storage_key=meta["storage_key"],
+        content_hash=meta.get("content_hash"),
+    )
+    db.add(doc)
+    await write_audit(db, "document.upload", org_id, ctx["user_id"], meta["filename"])
+    await db.commit()
+    await db.refresh(doc)
+    return doc
+
+
+@router.get("/{document_id}/download")
+async def download_document(document_id: str, ctx: CurrentContext, db: DbSession):
+    org_id = ctx["organisation_id"]
+    doc = await db.get(Document, document_id)
+    if not doc or doc.organisation_id != org_id:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    opened = storage_service.open_download(
+        org_id,
+        doc.storage_key,
+        filename=doc.filename,
+        content_type=doc.content_type,
+    )
+    await write_audit(db, "document.download", org_id, ctx["user_id"], document_id)
+    await db.commit()
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{doc.filename}"',
+        "Content-Length": str(opened.size_bytes),
+    }
+    return StreamingResponse(
+        opened.body,
+        media_type=opened.content_type or "application/octet-stream",
+        headers=headers,
+    )
+
+
+@router.post("/{document_id}/extract", response_model=list[DocumentFactOut])
+async def extract_document_facts(document_id: str, ctx: CurrentContext, db: DbSession):
+    """Run text-layer extraction; store pending facts for founder review."""
+    org_id = ctx["organisation_id"]
+    doc = await db.get(Document, document_id)
+    if not doc or doc.organisation_id != org_id:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    data = storage_service.get_backend().get_bytes(org_id, doc.storage_key)
+    extracted = extract_facts_from_bytes(
+        data, content_type=doc.content_type, filename=doc.filename
+    )
+
+    # Replace prior pending extractions for this document (keep confirmed/rejected)
+    existing = (
+        await db.execute(
+            select(DocumentFact).where(
+                DocumentFact.document_id == document_id,
+                DocumentFact.organisation_id == org_id,
+                DocumentFact.status == "pending",
+            )
+        )
+    ).scalars().all()
+    for row in existing:
+        await db.delete(row)
+
+    created: list[DocumentFact] = []
+    for fact in extracted:
+        row = DocumentFact(
+            organisation_id=org_id,
+            document_id=document_id,
+            fact_key=fact.fact_key,
+            fact_value=fact.fact_value,
+            page_ref=fact.page_ref,
+            excerpt=fact.excerpt,
+            confidence=fact.confidence,
+            status="pending",
+            extractor_version=EXTRACTOR_VERSION,
+        )
+        db.add(row)
+        created.append(row)
+
+    await write_audit(
+        db,
+        "document.extract",
+        org_id,
+        ctx["user_id"],
+        f"{document_id}:facts={len(created)}",
+    )
+    await db.commit()
+    for row in created:
+        await db.refresh(row)
+    return created
+
+
+@router.get("/{document_id}/facts", response_model=list[DocumentFactOut])
+async def list_document_facts(document_id: str, ctx: CurrentContext, db: DbSession):
+    org_id = ctx["organisation_id"]
+    doc = await db.get(Document, document_id)
+    if not doc or doc.organisation_id != org_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    rows = (
+        await db.execute(
+            select(DocumentFact)
+            .where(
+                DocumentFact.document_id == document_id,
+                DocumentFact.organisation_id == org_id,
+            )
+            .order_by(DocumentFact.created_at.desc())
+        )
+    ).scalars().all()
+    return list(rows)
+
+
+@router.post("/facts/{fact_id}/confirm", response_model=DocumentFactOut)
+async def confirm_document_fact(
+    fact_id: str, body: ConfirmFactBody, ctx: CurrentContext, db: DbSession
+):
+    """Founder confirms or rejects an extracted fact (required for important keys)."""
+    org_id = ctx["organisation_id"]
+    fact = await db.get(DocumentFact, fact_id)
+    if not fact or fact.organisation_id != org_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    fact.status = body.status
+    fact.confirmed_by = ctx["user_id"]
+    fact.confirmed_at = datetime.now(timezone.utc)
+    await write_audit(
+        db,
+        "document.fact_confirm",
+        org_id,
+        ctx["user_id"],
+        f"{fact_id}:{body.status}:{fact.fact_key}",
+    )
+    await db.commit()
+    await db.refresh(fact)
+    return fact
+
+
+@router.get("/facts/confirmed", response_model=list[DocumentFactOut])
+async def list_confirmed_facts(ctx: CurrentContext, db: DbSession):
+    org_id = ctx["organisation_id"]
+    rows = (
+        await db.execute(
+            select(DocumentFact)
+            .where(
+                DocumentFact.organisation_id == org_id,
+                DocumentFact.status == "confirmed",
+            )
+            .order_by(DocumentFact.confirmed_at.desc())
+        )
+    ).scalars().all()
+    return list(rows)
