@@ -1,4 +1,4 @@
-"""R1: runtime roles cannot UPDATE/DELETE/TRUNCATE version tables."""
+"""R1: runtime roles cannot UPDATE/DELETE/TRUNCATE version tables; effective privileges."""
 from __future__ import annotations
 
 import os
@@ -46,6 +46,29 @@ def _factory(engine):
 
 
 @pytest.mark.asyncio
+async def test_runtime_roles_not_superuser_not_owner(app_engine, worker_engine):
+    for eng in (app_engine, worker_engine):
+        factory = _factory(eng)
+        async with factory() as session:
+            superuser = (await session.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user"))).scalar()
+            assert superuser is False
+            bypass = (await session.execute(text("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user"))).scalar()
+            assert bypass is False
+            for table in IMMUTABLE:
+                owner = (
+                    await session.execute(
+                        text(
+                            "SELECT tableowner FROM pg_tables "
+                            "WHERE schemaname = 'public' AND tablename = :t"
+                        ),
+                        {"t": table},
+                    )
+                ).scalar()
+                me = (await session.execute(text("SELECT current_user"))).scalar()
+                assert owner != me, f"{me} must not own {table}"
+
+
+@pytest.mark.asyncio
 async def test_app_privileges_on_version_tables(app_engine):
     factory = _factory(app_engine)
     async with factory() as session:
@@ -62,24 +85,14 @@ async def test_app_privileges_on_version_tables(app_engine):
                     {"t": table},
                 )
             ).scalar() is True
-            assert (
-                await session.execute(
-                    text("SELECT has_table_privilege(current_user, :t, 'UPDATE')"),
-                    {"t": table},
-                )
-            ).scalar() is False, f"app must not UPDATE {table}"
-            assert (
-                await session.execute(
-                    text("SELECT has_table_privilege(current_user, :t, 'DELETE')"),
-                    {"t": table},
-                )
-            ).scalar() is False, f"app must not DELETE {table}"
-            assert (
-                await session.execute(
-                    text("SELECT has_table_privilege(current_user, :t, 'TRUNCATE')"),
-                    {"t": table},
-                )
-            ).scalar() is False, f"app must not TRUNCATE {table}"
+            for priv in ("UPDATE", "DELETE", "TRUNCATE"):
+                ok = (
+                    await session.execute(
+                        text("SELECT has_table_privilege(current_user, :t, :p)"),
+                        {"t": table, "p": priv},
+                    )
+                ).scalar()
+                assert ok is False, f"app must not have effective {priv} on {table}"
 
 
 @pytest.mark.asyncio
@@ -100,31 +113,36 @@ async def test_worker_privileges_on_version_tables(worker_engine):
                         {"t": table, "p": priv},
                     )
                 ).scalar()
-                assert ok is False, f"worker must not have {priv} on {table}"
+                assert ok is False, f"worker must not have effective {priv} on {table}"
+
+
+@pytest.mark.asyncio
+async def test_public_and_role_grants_do_not_restore_mutation(app_engine):
+    """has_table_privilege includes PUBLIC and inherited memberships."""
+    factory = _factory(app_engine)
+    async with factory() as session:
+        for table in IMMUTABLE:
+            for priv in ("UPDATE", "DELETE", "TRUNCATE"):
+                # Explicit check via information_schema-style effective privilege
+                ok = (
+                    await session.execute(
+                        text("SELECT has_table_privilege(current_user, :t, :p)"),
+                        {"t": table, "p": priv},
+                    )
+                ).scalar()
+                assert ok is False
 
 
 @pytest.mark.asyncio
 async def test_app_update_delete_truncate_fail(app_engine):
-    """Exercise UPDATE, DELETE, TRUNCATE independently; each must fail."""
     factory = _factory(app_engine)
     org_id = str(uuid.uuid4())
-    app_id = str(uuid.uuid4())
-    version_id = str(uuid.uuid4())
 
     async with factory() as session:
         await session.execute(
             text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
             {"id": org_id, "name": "Immutability Org"},
         )
-        await session.execute(
-            text(
-                "INSERT INTO funding_opportunities (id, title, opportunity_type, verification_status, status) "
-                "VALUES (:id, 'T', 'grant', 'verified', 'active')"
-            ),
-            {"id": str(uuid.uuid4())},
-        )
-        # Minimal application row for FK when possible — version insert may still
-        # require application; privilege checks do not depend on a live row for TRUNCATE.
         await session.commit()
 
     async with factory() as session:
@@ -133,15 +151,12 @@ async def test_app_update_delete_truncate_fail(app_engine):
             {"org": org_id},
         )
 
-        # TRUNCATE — must fail (privilege or equivalent)
         for table in IMMUTABLE:
             with pytest.raises((ProgrammingError, DBAPIError)):
                 await session.execute(text(f"TRUNCATE TABLE {table}"))
                 await session.commit()
             await session.rollback()
 
-        # UPDATE / DELETE against empty tables still exercise privilege/trigger path
-        for table in IMMUTABLE:
             with pytest.raises((ProgrammingError, DBAPIError)):
                 await session.execute(
                     text(f"UPDATE {table} SET organisation_id = organisation_id WHERE false")

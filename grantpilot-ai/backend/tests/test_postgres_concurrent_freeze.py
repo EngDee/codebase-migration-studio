@@ -1,4 +1,4 @@
-"""R5: genuine PostgreSQL concurrent freeze serialization."""
+"""R5: genuine PostgreSQL concurrent freeze — all three freezes must succeed."""
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest_asyncio.fixture
 async def app_engine():
-    eng = create_async_engine(APP_URL, echo=False, pool_size=5)
+    eng = create_async_engine(APP_URL, echo=False, pool_size=6)
     yield eng
     await eng.dispose()
 
@@ -61,7 +61,7 @@ async def _seed_application(session: AsyncSession, org_id: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_concurrent_freeze_unique_sequential_versions(app_engine):
+async def test_three_concurrent_freezes_versions_1_2_3(app_engine):
     factory = _factory(app_engine)
     org_id = str(uuid.uuid4())
 
@@ -71,8 +71,6 @@ async def test_concurrent_freeze_unique_sequential_versions(app_engine):
             {"org": org_id},
         )
         app_id = await _seed_application(session, org_id)
-
-    results: list[int | Exception] = []
 
     async def _freeze_one(idx: int) -> int:
         async with factory() as session:
@@ -92,20 +90,14 @@ async def test_concurrent_freeze_unique_sequential_versions(app_engine):
             await session.commit()
             return version.version_number
 
-    # Run concurrent freezes
     outcomes = await asyncio.gather(
         _freeze_one(1),
         _freeze_one(2),
         _freeze_one(3),
-        return_exceptions=True,
     )
 
-    numbers = sorted([o for o in outcomes if isinstance(o, int)])
-    errors = [o for o in outcomes if not isinstance(o, int)]
-
-    # At least some must succeed; all successful version numbers unique
-    assert len(numbers) >= 1
-    assert len(numbers) == len(set(numbers))
+    # All three must succeed with exact version numbers 1, 2, 3
+    assert sorted(outcomes) == [1, 2, 3]
 
     async with factory() as session:
         await session.execute(
@@ -121,12 +113,9 @@ async def test_concurrent_freeze_unique_sequential_versions(app_engine):
                 )
             ).scalars().all()
         )
-        committed_nums = [r.version_number for r in rows]
-        assert committed_nums == sorted(set(committed_nums))
-        # No gaps required if some tx failed; uniqueness is mandatory
-        assert len(committed_nums) == len(set(committed_nums))
+        assert [r.version_number for r in rows] == [1, 2, 3]
+        assert len({r.package_hash for r in rows}) == 3
 
-        # No orphaned child rows without parent version
         for r in rows:
             kids = list(
                 (
@@ -137,5 +126,49 @@ async def test_concurrent_freeze_unique_sequential_versions(app_engine):
                     )
                 ).scalars().all()
             )
-            # empty document list is fine for document_ids=[]
+            # document_ids=[] → no children; ensure no orphaned rows for other versions
             assert isinstance(kids, list)
+            assert all(k.version_id == r.id for k in kids)
+
+
+@pytest.mark.asyncio
+async def test_deliberate_rollback_leaves_no_partial_version(app_engine):
+    factory = _factory(app_engine)
+    org_id = str(uuid.uuid4())
+
+    async with factory() as session:
+        await session.execute(
+            text("SELECT set_config('app.current_org_id', :org, false)"),
+            {"org": org_id},
+        )
+        app_id = await _seed_application(session, org_id)
+
+    async with factory() as session:
+        await session.execute(
+            text("SELECT set_config('app.current_org_id', :org, false)"),
+            {"org": org_id},
+        )
+        app = await session.get(Application, app_id)
+        version = await freeze_application_version(
+            session,
+            application=app,
+            organisation_id=org_id,
+            freeze_note="will-rollback",
+            document_ids=[],
+        )
+        version_id = version.id
+        await session.rollback()
+
+    async with factory() as session:
+        await session.execute(
+            text("SELECT set_config('app.current_org_id', :org, false)"),
+            {"org": org_id},
+        )
+        gone = await session.get(ApplicationVersion, version_id)
+        assert gone is None
+        count = (
+            await session.execute(
+                select(ApplicationVersion).where(ApplicationVersion.application_id == app_id)
+            )
+        ).scalars().all()
+        assert list(count) == []
