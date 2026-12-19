@@ -1,4 +1,4 @@
-"""Follow-up email requires approved send_funder_email token.
+"""Follow-up email requires approved send_funder_email token bound to a frozen version.
 
 Founder notification emails (approval request / decision) are intentional and
 must not be confused with funder communications in outbox assertions.
@@ -56,6 +56,21 @@ async def prepare_db():
     clear_dry_run_outbox()
 
 
+async def _freeze_and_bind(
+    client: AsyncClient,
+    headers: dict[str, str],
+    app_id: str,
+) -> tuple[str, str]:
+    freeze = await client.post(
+        f"/api/v1/applications/{app_id}/versions",
+        headers=headers,
+        json={"freeze_note": "approval package", "document_ids": []},
+    )
+    assert freeze.status_code == 200, freeze.text
+    body = freeze.json()
+    return body["id"], body["package_hash"]
+
+
 async def _setup_approved_app(
     client: AsyncClient,
     headers: dict[str, str],
@@ -64,7 +79,8 @@ async def _setup_approved_app(
     to_email: str | None = None,
     subject: str | None = None,
     body: str | None = None,
-) -> str:
+) -> tuple[str, str, str]:
+    """Returns (application_id, version_id, package_hash)."""
     await client.put(
         "/api/v1/profile",
         headers=headers,
@@ -84,7 +100,14 @@ async def _setup_approved_app(
     app_id = created.json()["id"]
     await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
     await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
-    payload: dict = {"action": action}
+
+    version_id, package_hash = await _freeze_and_bind(client, headers, app_id)
+
+    payload: dict = {
+        "action": action,
+        "application_version_id": version_id,
+        "package_hash": package_hash,
+    }
     if action == "send_funder_email":
         payload.update(
             {
@@ -107,7 +130,7 @@ async def _setup_approved_app(
         json={"token": approval, "decide": "approved"},
     )
     assert decided.status_code == 200, decided.text
-    return app_id
+    return app_id, version_id, package_hash
 
 
 @pytest.mark.asyncio
@@ -118,7 +141,9 @@ async def test_follow_up_blocked_without_email_approval():
             client, email="mail1@example.com", organisation_name="Mail Org 1"
         )
         headers = csrf_headers(data["csrf_token"])
-        app_id = await _setup_approved_app(client, headers, "external_submit")
+        app_id, version_id, package_hash = await _setup_approved_app(
+            client, headers, "external_submit"
+        )
 
         assert len(_messages_to("mail1@example.com")) >= 1
 
@@ -130,6 +155,8 @@ async def test_follow_up_blocked_without_email_approval():
                 "to_email": "funder@example.org",
                 "subject": "Introduction",
                 "body": "We would like to introduce our organisation and ask about the process.",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
             },
         )
         assert blocked.status_code == 403
@@ -146,7 +173,7 @@ async def test_follow_up_sends_after_email_approval():
         headers = csrf_headers(data["csrf_token"])
         subject = "Question about application process"
         body = "Hello, we are preparing materials and would like to confirm eligibility documentation."
-        app_id = await _setup_approved_app(
+        app_id, version_id, package_hash = await _setup_approved_app(
             client, headers, "send_funder_email", subject=subject, body=body
         )
 
@@ -161,6 +188,8 @@ async def test_follow_up_sends_after_email_approval():
                 "to_email": "funder@example.org",
                 "subject": subject,
                 "body": body,
+                "application_version_id": version_id,
+                "package_hash": package_hash,
             },
         )
         assert sent.status_code == 200, sent.text
@@ -184,6 +213,8 @@ async def test_follow_up_sends_after_email_approval():
                 "to_email": "funder@example.org",
                 "subject": "Second try",
                 "body": "Should not send without a new approval token from the founder.",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
             },
         )
         assert again.status_code == 403

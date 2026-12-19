@@ -69,6 +69,17 @@ async def _client() -> tuple[AsyncClient, dict[str, str]]:
     return client, headers
 
 
+async def _freeze(client: AsyncClient, headers: dict[str, str], app_id: str) -> tuple[str, str]:
+    freeze = await client.post(
+        f"/api/v1/applications/{app_id}/versions",
+        headers=headers,
+        json={"freeze_note": "safety package", "document_ids": []},
+    )
+    assert freeze.status_code == 200, freeze.text
+    body = freeze.json()
+    return body["id"], body["package_hash"]
+
+
 def test_portal_actions_forbidden():
     with pytest.raises(PermissionError):
         assert_not_automated_portal_action("portal_submit")
@@ -104,10 +115,15 @@ async def test_request_approval_notifies_founder():
         app_id = created.json()["id"]
         await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
         await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+        version_id, package_hash = await _freeze(client, headers, app_id)
         req = await client.post(
             f"/api/v1/applications/{app_id}/request-approval",
             headers=headers,
-            json={"action": "external_submit"},
+            json={
+                "action": "external_submit",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
+            },
         )
         assert req.status_code == 200, req.text
         body = req.json()
@@ -128,6 +144,7 @@ async def test_follow_up_requires_approval_token():
             json={"opportunity_id": "opp-safety-1"},
         )
         app_id = created.json()["id"]
+        # Binding fields required by schema; still blocked without approved token
         blocked = await client.post(
             "/api/v1/communications/follow-up",
             headers=headers,
@@ -136,6 +153,8 @@ async def test_follow_up_requires_approval_token():
                 "to_email": "funder@example.org",
                 "subject": "Follow up on our application",
                 "body": "We wanted to share additional context about our cooperative.",
+                "application_version_id": "00000000-0000-0000-0000-000000000001",
+                "package_hash": "a" * 64,
             },
         )
         assert blocked.status_code in (403, 400)
@@ -155,6 +174,7 @@ async def test_follow_up_after_approved_token():
         app_id = created.json()["id"]
         await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
         await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+        version_id, package_hash = await _freeze(client, headers, app_id)
         subject = "Follow up on our application"
         body = "We wanted to share additional context about our cooperative."
         req = await client.post(
@@ -162,6 +182,8 @@ async def test_follow_up_after_approved_token():
             headers=headers,
             json={
                 "action": "send_funder_email",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
                 "to_email": "funder@example.org",
                 "subject": subject,
                 "body": body,
@@ -184,6 +206,8 @@ async def test_follow_up_after_approved_token():
                 "to_email": "funder@example.org",
                 "subject": subject,
                 "body": body,
+                "application_version_id": version_id,
+                "package_hash": package_hash,
             },
         )
         assert sent.status_code == 200, sent.text

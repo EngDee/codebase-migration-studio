@@ -1,4 +1,4 @@
-"""End-to-end fixture workflow: discover → verify → match → draft → approve → communicate."""
+"""End-to-end fixture workflow: discover → verify → match → draft → freeze → approve → communicate."""
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -86,6 +86,15 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         )
         assert draft.status_code == 200, draft.text
 
+        freeze = await client.post(
+            f"/api/v1/applications/{app_id}/versions",
+            headers=headers,
+            json={"freeze_note": "e2e package", "document_ids": []},
+        )
+        assert freeze.status_code == 200, freeze.text
+        version_id = freeze.json()["id"]
+        package_hash = freeze.json()["package_hash"]
+
         subject = "Question about application process"
         msg_body = "Hello, we are preparing materials and would like to confirm documentation."
         req = await client.post(
@@ -93,6 +102,8 @@ async def test_fixture_e2e_discovery_to_approved_communication():
             headers=headers,
             json={
                 "action": "send_funder_email",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
                 "to_email": "funder@example.org",
                 "subject": subject,
                 "body": msg_body,
@@ -111,6 +122,8 @@ async def test_fixture_e2e_discovery_to_approved_communication():
                 "to_email": "funder@example.org",
                 "subject": "Introduction",
                 "body": "We would like to introduce our organisation.",
+                "application_version_id": version_id,
+                "package_hash": package_hash,
             },
         )
         assert blocked.status_code == 403
@@ -130,6 +143,8 @@ async def test_fixture_e2e_discovery_to_approved_communication():
                 "to_email": "funder@example.org",
                 "subject": subject,
                 "body": msg_body,
+                "application_version_id": version_id,
+                "package_hash": package_hash,
             },
         )
         assert sent.status_code == 200, sent.text
