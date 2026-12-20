@@ -131,7 +131,7 @@ export type DocumentFact = {
 export type ApprovalPreview = {
   application_id: string;
   status: string;
-  opportunity: {
+  opportunity?: {
     id: string;
     title: string | null;
     funder: string | null;
@@ -140,15 +140,26 @@ export type ApprovalPreview = {
     source_url: string | null;
     application_url?: string | null;
   };
-  eligibility: unknown;
-  draft: {
+  eligibility?: unknown;
+  draft?: {
     title?: string;
     mode?: string;
     sections?: { heading: string; body: string; gaps?: string[]; evidence?: unknown[] }[];
     gaps_summary?: string[];
   } | null;
-  quality: unknown;
-  documents: { id: string; filename: string; category: string; content_hash?: string | null }[];
+  quality?: unknown;
+  documents?: { id: string; filename: string; category: string; content_hash?: string | null }[];
+  frozen?: {
+    application_version_id: string;
+    version_number: number;
+    package_hash: string;
+    opportunity?: unknown;
+    eligibility?: unknown;
+    draft?: unknown;
+    quality?: unknown;
+    documents?: unknown[];
+    facts?: unknown[];
+  } | null;
   versions?: {
     id: string;
     version_number: number;
@@ -164,6 +175,7 @@ export type ApprovalPreview = {
     package_hash?: string | null;
   }[];
   action_being_approved: string;
+  mutable_status_note?: string | null;
 };
 
 export type SavedOpportunity = {
@@ -404,10 +416,10 @@ export const api = {
       body: JSON.stringify({ document_ids }),
     }) as Promise<DocumentMeta[]>,
 
-  /** Stage 2A: freeze immutable package snapshot. */
+  /** Stage 2A: freeze complete saved association set (no document_ids). */
   freezeApplicationVersion: (
     application_id: string,
-    body?: { freeze_note?: string; document_ids?: string[]; declarations?: Record<string, unknown> },
+    body?: { freeze_note?: string; declarations?: Record<string, unknown> },
   ) =>
     request(`/api/v1/applications/${application_id}/versions`, {
       method: "POST",
@@ -417,13 +429,11 @@ export const api = {
   listApplicationVersions: (application_id: string) =>
     request(`/api/v1/applications/${application_id}/versions`) as Promise<ApplicationVersion[]>,
 
-  /** Package-manifest hash verification (not file bytes). */
   verifyApplicationVersionHash: (application_id: string, version_id: string) =>
     request(`/api/v1/applications/${application_id}/versions/${version_id}/verify-hash`, {
       method: "POST",
     }) as Promise<ManifestVerifyResult>,
 
-  /** Evidence-object byte verification (distinct from manifest). */
   verifyApplicationVersionObjects: (application_id: string, version_id: string) =>
     request(`/api/v1/applications/${application_id}/versions/${version_id}/verify-objects`, {
       method: "POST",
@@ -432,7 +442,6 @@ export const api = {
   approvalPreview: (application_id: string) =>
     request(`/api/v1/applications/${application_id}/approval-preview`) as Promise<ApprovalPreview>,
 
-  /** R4: approval requires exact frozen version binding. */
   requestApplicationApproval: (
     application_id: string,
     body: {
@@ -479,7 +488,6 @@ export const api = {
       package_hash?: string | null;
     }>,
 
-  /** R4: human-led submit recording requires exact approved version binding. */
   externalSubmitApplication: (
     application_id: string,
     body: {
