@@ -5,10 +5,17 @@ full organisation document inventory by default.
 """
 from __future__ import annotations
 
+from typing import Any
+
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ApplicationDocument, Document, DocumentFact
+from app.services.evidence_fingerprint import (
+    EvidenceFingerprintError,
+    compute_evidence_fingerprint,
+)
 
 
 async def list_application_documents(
@@ -69,9 +76,61 @@ async def confirmed_facts_for_documents(
             "excerpt": f.excerpt,
             "document_id": f.document_id,
             "confirmed_by": f.confirmed_by,
+            "status": f.status,
+            "extractor_version": f.extractor_version,
         }
         for f in facts_result.scalars().all()
     ]
+
+
+def documents_to_fingerprint_rows(docs: list[Document]) -> list[dict[str, Any]]:
+    """Canonical document rows for fingerprinting (fail-closed on missing hash)."""
+    rows: list[dict[str, Any]] = []
+    for d in docs:
+        rows.append(
+            {
+                "id": d.id,
+                "document_id": d.id,
+                "content_hash": d.content_hash,
+                "filename": d.filename,
+                "category": d.category or "other",
+            }
+        )
+    return rows
+
+
+async def load_evidence_for_fingerprint(
+    db: AsyncSession, *,
+    application_id: str,
+    organisation_id: str,
+) -> tuple[list[Document], list[dict], str]:
+    """Load associated docs + confirmed facts and compute canonical fingerprint.
+
+    Raises HTTPException 400 on empty selection or invalid/missing hashes.
+    """
+    docs = await list_application_documents(
+        db, application_id=application_id, organisation_id=organisation_id
+    )
+    if not docs:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No documents selected for this application. "
+                "Associate evidence via PUT /applications/{id}/documents first."
+            ),
+        )
+    doc_ids = [d.id for d in docs]
+    facts = await confirmed_facts_for_documents(
+        db, organisation_id=organisation_id, document_ids=doc_ids
+    )
+    try:
+        fp = compute_evidence_fingerprint(
+            documents=documents_to_fingerprint_rows(docs),
+            facts=facts,
+        )
+    except EvidenceFingerprintError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return docs, facts, fp
 
 
 async def set_application_documents(
@@ -82,7 +141,6 @@ async def set_application_documents(
 ) -> list[str]:
     """Replace application evidence associations with the given org-owned docs."""
     requested = list(dict.fromkeys([d for d in document_ids if d]))
-    # Validate ownership
     if requested:
         found = list(
             (
@@ -97,8 +155,6 @@ async def set_application_documents(
         found_set = set(found)
         missing = [d for d in requested if d not in found_set]
         if missing:
-            from fastapi import HTTPException
-
             raise HTTPException(
                 status_code=400,
                 detail=f"Document(s) not accessible in this organisation: {missing[0]}",
