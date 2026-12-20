@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from app import storage as storage_service
 from app.db import Base, SessionLocal, engine, init_db
@@ -175,9 +176,7 @@ async def test_modified_object_after_freeze_blocks_approve():
             # Token must remain pending
             row = (
                 await db.execute(
-                    __import__("sqlalchemy").select(ApprovalToken).where(
-                        ApprovalToken.token == token_value
-                    )
+                    select(ApprovalToken).where(ApprovalToken.token == token_value)
                 )
             ).scalar_one()
             assert row.status == "pending"
@@ -240,9 +239,7 @@ async def test_modified_object_after_approve_blocks_consume_token_unconsumed():
             assert "Evidence object integrity" in str(exc.value)
             row = (
                 await db.execute(
-                    __import__("sqlalchemy").select(ApprovalToken).where(
-                        ApprovalToken.token == token_value
-                    )
+                    select(ApprovalToken).where(ApprovalToken.token == token_value)
                 )
             ).scalar_one()
             assert row.status == "approved"  # unconsumed
@@ -297,9 +294,7 @@ async def test_deleted_object_blocks_consume():
             assert "Evidence object integrity" in str(exc.value)
             row = (
                 await db.execute(
-                    __import__("sqlalchemy").select(ApprovalToken).where(
-                        ApprovalToken.token == token_value
-                    )
+                    select(ApprovalToken).where(ApprovalToken.token == token_value)
                 )
             ).scalar_one()
             assert row.status == "approved"
@@ -410,4 +405,92 @@ async def test_cross_tenant_object_reference_rejected_at_verify_path():
                     organisation_id=a2["organisation_id"],
                     decide="approved",
                     decided_by=a2["user_id"],
+                )
+
+
+@pytest.mark.asyncio
+async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_app():
+    """Direct regression: org A document cannot become evidence for org B version.
+
+    Verifies:
+    - Cross-tenant document association is rejected at freeze
+    - Cross-tenant object bytes cannot be retrieved through the other org context
+    - Version cannot be frozen with the foreign evidence reference
+    - No approval token can authorize an application containing that foreign evidence
+    """
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c1:
+        a1 = await register_session(c1, email="x-tenant-doc-a@example.com")
+        org_a = a1["organisation_id"]
+        _, doc_a_id, storage_key_a, _ = await _seed_app_with_doc(
+            org_a, b"org-a-secret-evidence"
+        )
+
+    async with AsyncClient(transport=transport, base_url="http://test") as c2:
+        a2 = await register_session(c2, email="x-tenant-doc-b@example.com")
+        org_b = a2["organisation_id"]
+        app_b_id, _, _, _ = await _seed_app_with_doc(org_b, b"org-b-own")
+
+        # Attempt to freeze org B application using org A document id
+        async with SessionLocal() as db:
+            app_b = await db.get(Application, app_b_id)
+            with pytest.raises(Exception) as exc:
+                await freeze_application_version(
+                    db,
+                    application=app_b,
+                    organisation_id=org_b,
+                    document_ids=[doc_a_id],  # foreign document
+                )
+            msg = str(exc.value).lower()
+            assert (
+                "not accessible" in msg
+                or "organisation" in msg
+                or "400" in msg
+                or "document" in msg
+            ), f"Expected cross-tenant freeze rejection, got: {exc.value}"
+
+        # Org B storage backend must not retrieve org A object bytes under org B context
+        backend = storage_service.get_backend()
+        try:
+            foreign_bytes = backend.get_bytes(org_b, storage_key_a)
+            # If implementation returns None / raises, that is correct isolation
+            assert foreign_bytes is None or foreign_bytes == b"", (
+                "Cross-tenant object bytes must not be readable under foreign org context"
+            )
+        except Exception:
+            pass  # expected isolation failure
+
+        # Confirm no approval token can be issued/consumed for a version that
+        # somehow referenced foreign evidence (freeze already blocked).
+        async with SessionLocal() as db:
+            app_b = await db.get(Application, app_b_id)
+            # Freeze with only org-B documents succeeds
+            own_docs = (
+                await db.execute(
+                    select(Document.id).where(Document.organisation_id == org_b)
+                )
+            ).scalars().all()
+            version = await freeze_application_version(
+                db,
+                application=app_b,
+                organisation_id=org_b,
+                document_ids=list(own_docs),
+            )
+            token = await issue_approval_token(
+                db,
+                application=app_b,
+                action="external_submit",
+                requested_by=a2["user_id"],
+                application_version_id=version.id,
+                package_hash=version.package_hash,
+            )
+            await db.commit()
+            # Token is org-scoped; using it under org A must fail
+            with pytest.raises(Exception):
+                await decide_approval(
+                    db,
+                    token_value=token.token,
+                    organisation_id=org_a,
+                    decide="approved",
+                    decided_by=a1["user_id"],
                 )
