@@ -203,6 +203,8 @@ class DocumentFact(Base):
             ["documents.id", "documents.organisation_id"],
             name="fk_document_facts_doc_org",
         ),
+        UniqueConstraint("id", "organisation_id", name="uq_document_facts_id_org"),
+        UniqueConstraint("id", "document_id", "organisation_id", name="uq_document_facts_id_doc_org"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -285,6 +287,7 @@ class ApplicationVersion(Base):
     __table_args__ = (
         UniqueConstraint("application_id", "version_number", name="uq_application_version_number"),
         UniqueConstraint("id", "organisation_id", name="uq_application_versions_id_org"),
+        UniqueConstraint("id", "application_id", "organisation_id", name="uq_application_versions_id_app_org"),
         ForeignKeyConstraint(
             ["application_id", "organisation_id"],
             ["applications.id", "applications.organisation_id"],
@@ -355,6 +358,12 @@ class ApplicationVersionFact(Base):
             ["application_versions.id", "application_versions.organisation_id"],
             name="fk_avf_version_org",
         ),
+        # R2: document_id + organisation_id must match documents when document_id is set
+        ForeignKeyConstraint(
+            ["document_id", "organisation_id"],
+            ["documents.id", "documents.organisation_id"],
+            name="fk_avf_document_org",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -382,10 +391,11 @@ class ApprovalToken(Base):
             ["applications.id", "applications.organisation_id"],
             name="fk_approval_tokens_app_org",
         ),
+        # R1: version binding must match the same application + organisation
         ForeignKeyConstraint(
-            ["application_version_id", "organisation_id"],
-            ["application_versions.id", "application_versions.organisation_id"],
-            name="fk_approval_tokens_version_org",
+            ["application_version_id", "application_id", "organisation_id"],
+            ["application_versions.id", "application_versions.application_id", "application_versions.organisation_id"],
+            name="fk_approval_tokens_version_app_org",
         ),
     )
 
