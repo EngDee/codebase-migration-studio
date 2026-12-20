@@ -78,7 +78,6 @@ export function ApplicationPipeline({
   }
 
   function invalidateOnEdit() {
-    // Draft changed after freeze — prior freeze/approval must not authorize the edit
     setFrozenVersionId(null);
     setFrozenPackageHash(null);
     setFrozenVersionNumber(null);
@@ -234,7 +233,6 @@ export function ApplicationPipeline({
       setFrozenVersionId(version.id);
       setFrozenPackageHash(version.package_hash);
       setFrozenVersionNumber(version.version_number);
-      // New freeze invalidates any prior approved binding
       setApprovedVersionId(null);
       setApprovedPackageHash(null);
 
@@ -262,7 +260,6 @@ export function ApplicationPipeline({
         application_version_id: version.id,
         package_hash: version.package_hash,
       });
-      // Retain pending token + frozen binding only. Approved state stays null until decide(approved).
       setApprovalToken(res.token);
 
       const prev = await api.approvalPreview(res.application_id);
@@ -314,22 +311,43 @@ export function ApplicationPipeline({
     try {
       const res = await api.decideApplicationApproval(tokenValue, decision);
       if (decision === "approved") {
-        const vid =
-          res.application_version_id ||
-          frozenVersionId ||
-          preview?.pending_approvals?.[0]?.application_version_id ||
-          null;
-        const ph =
-          res.package_hash ||
-          frozenPackageHash ||
-          preview?.pending_approvals?.[0]?.package_hash ||
-          null;
+        // R3: require API response binding; never manufacture from frozen/pending fallbacks.
+        const vid = res.application_version_id || null;
+        const ph = res.package_hash || null;
+        const expectedVid =
+          frozenVersionId || preview?.pending_approvals?.[0]?.application_version_id || null;
+        const expectedPh =
+          frozenPackageHash || preview?.pending_approvals?.[0]?.package_hash || null;
+        if (!vid || !ph) {
+          setApprovedVersionId(null);
+          setApprovedPackageHash(null);
+          setApprovalToken("");
+          setError(
+            "Approval response missing application_version_id or package_hash — submission remains disabled",
+          );
+          await load();
+          setPreview(null);
+          return;
+        }
+        if (
+          (expectedVid && vid !== expectedVid) ||
+          (expectedPh && ph.toLowerCase() !== expectedPh.toLowerCase())
+        ) {
+          setApprovedVersionId(null);
+          setApprovedPackageHash(null);
+          setApprovalToken("");
+          setError(
+            "Approval response version binding does not match the pending approval — submission remains disabled",
+          );
+          await load();
+          setPreview(null);
+          return;
+        }
         setApprovedVersionId(vid);
         setApprovedPackageHash(ph);
         setApprovalToken("");
         onNotice(
-          `Approval approved · application ${res.application_status}` +
-            (vid ? ` · version ${vid.slice(0, 8)}` : ""),
+          `Approval approved · application ${res.application_status} · version ${vid.slice(0, 8)}`,
         );
       } else {
         setApprovedVersionId(null);
@@ -349,7 +367,6 @@ export function ApplicationPipeline({
 
   async function externalSubmit() {
     if (!active) return;
-    // Frontend requires confirmed approved binding — never fall back to frozen-only pending state.
     if (!approvedVersionId || !approvedPackageHash) {
       setError(
         "No approved version binding — freeze, verify, request approval, and approve before recording submission",
@@ -637,78 +654,25 @@ export function ApplicationPipeline({
                       style={{ width: "100%", fontSize: 12 }}
                     />
                   </label>
-                  {(s.gaps || []).length > 0 && (
-                    <p style={{ fontSize: 11 }}>Gaps: {(s.gaps || []).join(", ")}</p>
-                  )}
                 </div>
               ))}
-              {(draft?.gaps_summary || []).length > 0 && (
-                <p style={{ fontSize: 12, marginTop: 8 }}>Overall gaps: {draft?.gaps_summary?.join("; ")}</p>
-              )}
-              <div className="form-actions">
-                <span>Section-level edits are audited</span>
+              <div className="form-actions" style={{ marginTop: 12 }}>
                 <button
-                  className="primary-button"
+                  className="secondary-button"
                   type="button"
                   disabled={busy}
                   data-testid="save-draft"
                   onClick={() => void saveEdits()}
                 >
-                  Save draft
+                  Save draft edits
                 </button>
               </div>
-            </div>
-          )}
-
-          {quality && (
-            <div className="form-card" style={{ marginBottom: 16 }}>
-              <h3 style={{ fontSize: 14 }}>
-                Quality review · risk {quality.risk_level} ·{" "}
-                {quality.approved_for_pending ? "may request approval" : "blocked"}
-              </h3>
-              <p style={{ fontSize: 11 }}>
-                Heuristic flags only — not proof that a proposal has zero fabricated claims.
-              </p>
-              <ul style={{ fontSize: 12, paddingLeft: 18 }}>
-                {(quality.flags || []).map((f) => (
-                  <li key={f.code + f.message}>
-                    [{f.severity}] {f.code}: {f.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {preview && (
-            <div className="form-card" style={{ marginBottom: 16 }} data-testid="approval-preview">
-              <h3 style={{ fontSize: 14 }}>Approval package</h3>
-              <p style={{ fontSize: 13 }}>
-                <b>{preview.opportunity.title}</b> · {preview.opportunity.funder || "Unknown funder"}
-                <br />
-                Verification: {preview.opportunity.verification_status}
-                {preview.opportunity.last_checked_at
-                  ? ` · last checked ${preview.opportunity.last_checked_at}`
-                  : ""}
-              </p>
-              <p style={{ fontSize: 12 }}>
-                Action: <b>{preview.action_being_approved}</b>
-              </p>
-              {preview.pending_approvals[0]?.application_version_id && (
-                <p style={{ fontSize: 12 }}>
-                  Bound version: <code>{preview.pending_approvals[0].application_version_id}</code>
+              {quality && (
+                <p style={{ fontSize: 12, marginTop: 8 }}>
+                  Quality: risk {quality.risk_level || "n/a"} · pending allowed{" "}
+                  {String(quality.approved_for_pending)}
                 </p>
               )}
-              {(preview.warnings || []).length > 0 && (
-                <ul style={{ fontSize: 12, paddingLeft: 18 }}>
-                  {preview.warnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
-                </ul>
-              )}
-              <p style={{ fontSize: 12 }}>
-                Supporting documents:{" "}
-                {preview.documents.map((d) => d.filename).join(", ") || "none"}
-              </p>
             </div>
           )}
 
@@ -718,14 +682,24 @@ export function ApplicationPipeline({
                 <CheckCircle2 size={19} />
               </div>
               <div>
-                <h3>Founder approval & human-led submission</h3>
-                <p>
-                  Review the frozen package, approve the exact version, then record the funder
-                  reference from your human-led portal submit.
-                </p>
+                <h3>Human approval & submit recording</h3>
+                <p>Approve the frozen package, then record a human-led external submit.</p>
               </div>
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+
+            {preview && (
+              <div data-testid="approval-preview" style={{ fontSize: 12, marginBottom: 12 }}>
+                <p>
+                  Package preview · status <b>{preview.status}</b> · action{" "}
+                  {preview.action_being_approved}
+                </p>
+                {(preview.warnings || []).length > 0 && (
+                  <p>{preview.warnings.join(" · ")}</p>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button
                 className="primary-button"
                 type="button"
@@ -745,16 +719,17 @@ export function ApplicationPipeline({
                 Reject
               </button>
             </div>
-            <label style={{ marginTop: 12 }}>
-              Funder submission reference (from human-led portal submit)
+
+            <label style={{ marginTop: 12, display: "block" }}>
+              Submission reference (from funder portal)
               <input
                 value={submissionRef}
                 onChange={(e) => setSubmissionRef(e.target.value)}
-                placeholder="e.g. GRANT-2026-00421"
                 data-testid="submission-reference"
+                placeholder="e.g. GRANT-REF-42"
               />
             </label>
-            <div style={{ marginTop: 10 }}>
+            <div className="form-actions" style={{ marginTop: 12 }}>
               <button
                 className="primary-button"
                 type="button"
@@ -762,19 +737,11 @@ export function ApplicationPipeline({
                 data-testid="external-submit"
                 onClick={() => void externalSubmit()}
               >
-                <Send size={14} /> Record human-led submission
+                <Send size={14} /> Record external submit
               </button>
             </div>
           </div>
         </>
-      )}
-
-      {!busy && apps.length === 0 && (
-        <div className="empty-state">
-          <FileText size={26} />
-          <b>No applications yet</b>
-          <p>Select an opportunity and create an application to begin the pipeline.</p>
-        </div>
       )}
     </section>
   );
