@@ -1,6 +1,7 @@
 """Immutable application version freeze + hash verification.
 
-R2: freeze only application-associated documents and their confirmed facts.
+R2/R3: freeze only documents already associated via application_documents.
+Never create associations during freeze. Never accept a subset override.
 R5: serialize version-number allocation with SELECT FOR UPDATE on the application row.
 R6: budget_snapshot is always null in Stage 2A (out of scope).
 
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -43,10 +44,10 @@ def _loads(raw: str | None) -> Any:
         return None
 
 
-async def _lock_application_for_version(
+async def lock_application(
     db: AsyncSession, application_id: str, organisation_id: str
 ) -> Application:
-    """R5: lock application row so concurrent freezes serialize version numbers."""
+    """Lock application row for evidence mutation, draft, or freeze serialization."""
     result = await db.execute(
         select(Application)
         .where(
@@ -70,62 +71,25 @@ async def _next_version_number(db: AsyncSession, application_id: str) -> int:
     return int(result.scalar_one()) + 1
 
 
-async def _resolve_selected_documents(
+async def load_associated_documents(
     db: AsyncSession,
     *,
     application_id: str,
     organisation_id: str,
-    document_ids: Sequence[str] | None,
 ) -> list[Document]:
-    """R2: only documents explicitly associated with this application."""
-    if document_ids is not None:
-        requested = list(dict.fromkeys([d for d in document_ids if d]))
-        if not requested:
-            return []
-        # Ensure association rows exist for requested ids (caller-authorised set)
-        existing_assoc = (
+    """Return documents already associated with the application (no side effects)."""
+    ids = list(
+        (
             await db.execute(
                 select(ApplicationDocument.document_id).where(
                     ApplicationDocument.application_id == application_id,
                     ApplicationDocument.organisation_id == organisation_id,
-                    ApplicationDocument.document_id.in_(requested),
                 )
             )
         ).scalars().all()
-        assoc_set = set(existing_assoc)
-        missing_assoc = [d for d in requested if d not in assoc_set]
-        for doc_id in missing_assoc:
-            doc = await db.get(Document, doc_id)
-            if not doc or doc.organisation_id != organisation_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Document {doc_id} is not accessible in this organisation",
-                )
-            db.add(
-                ApplicationDocument(
-                    organisation_id=organisation_id,
-                    application_id=application_id,
-                    document_id=doc_id,
-                    role=doc.category or "other",
-                )
-            )
-        await db.flush()
-        ids = requested
-    else:
-        ids = list(
-            (
-                await db.execute(
-                    select(ApplicationDocument.document_id).where(
-                        ApplicationDocument.application_id == application_id,
-                        ApplicationDocument.organisation_id == organisation_id,
-                    )
-                )
-            ).scalars().all()
-        )
-
+    )
     if not ids:
         return []
-
     docs = list(
         (
             await db.execute(
@@ -146,6 +110,22 @@ async def _resolve_selected_documents(
     return docs
 
 
+def assert_freeze_status(app: Application) -> None:
+    if app.status in ("pending_approval", "approved", "submitted"):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot freeze a new package while status is {app.status}; "
+                "reject the pending approval or wait until the application returns to draft"
+            ),
+        )
+    if app.status not in ("draft", "eligibility", "discovered"):
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot freeze application in current status",
+        )
+
+
 async def freeze_application_version(
     db: AsyncSession,
     *,
@@ -154,14 +134,27 @@ async def freeze_application_version(
     created_by: str | None = None,
     freeze_note: str | None = None,
     declarations: dict[str, Any] | None = None,
-    document_ids: Sequence[str] | None = None,
+    document_ids: Any = None,
 ) -> ApplicationVersion:
-    """Snapshot selected application evidence into an append-only ApplicationVersion."""
+    """Snapshot the complete saved application association set into an append-only version.
+
+    ``document_ids`` is rejected when provided (use PUT .../documents to change selection).
+    Does not create ApplicationDocument rows.
+    """
     if application.organisation_id != organisation_id:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    # R5: serialize concurrent freezes on the same application
-    app = await _lock_application_for_version(db, application.id, organisation_id)
+    if document_ids is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "document_ids is not accepted on freeze; "
+                "save the complete evidence selection via PUT /applications/{id}/documents first"
+            ),
+        )
+
+    app = await lock_application(db, application.id, organisation_id)
+    assert_freeze_status(app)
 
     opp = await db.get(FundingOpportunity, app.opportunity_id)
     opp_snap = opportunity_snapshot(opp)
@@ -170,27 +163,30 @@ async def freeze_application_version(
     proposal = _loads(app.draft_json)
     quality = _loads(app.quality_json)
 
-    docs = await _resolve_selected_documents(
-        db,
-        application_id=app.id,
-        organisation_id=organisation_id,
-        document_ids=document_ids,
+    docs = await load_associated_documents(
+        db, application_id=app.id, organisation_id=organisation_id
     )
+    if not docs:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No documents selected for this application. "
+                "Associate evidence via PUT /applications/{id}/documents before freeze."
+            ),
+        )
     selected_doc_ids = {d.id for d in docs}
 
-    facts: list[DocumentFact] = []
-    if selected_doc_ids:
-        facts = list(
-            (
-                await db.execute(
-                    select(DocumentFact).where(
-                        DocumentFact.organisation_id == organisation_id,
-                        DocumentFact.status == "confirmed",
-                        DocumentFact.document_id.in_(selected_doc_ids),
-                    )
+    facts: list[DocumentFact] = list(
+        (
+            await db.execute(
+                select(DocumentFact).where(
+                    DocumentFact.organisation_id == organisation_id,
+                    DocumentFact.status == "confirmed",
+                    DocumentFact.document_id.in_(selected_doc_ids),
                 )
-            ).scalars().all()
-        )
+            )
+        ).scalars().all()
+    )
 
     doc_hash = {d.id: (d.content_hash or "") for d in docs}
 
@@ -224,7 +220,6 @@ async def freeze_application_version(
             "generation_meta": proposal.get("generation_meta"),
         }
 
-    # R6: budget always null in Stage 2A
     payload = build_package_payload(
         application_id=app.id,
         organisation_id=organisation_id,
@@ -365,7 +360,7 @@ async def verify_version_hash(
         eligibility=eligibility if isinstance(eligibility, dict) else None,
         proposal=proposal if isinstance(proposal, dict) else None,
         quality=quality if isinstance(quality, dict) else None,
-        budget=None,  # R6: never treat budget as verified in Stage 2A
+        budget=None,
         declarations=declarations if isinstance(declarations, dict) else {},
         facts=[
             {
