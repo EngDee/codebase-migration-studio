@@ -6,6 +6,8 @@ Stage 2A R4: approval tokens bind to immutable application_version_id + package_
 - Evidence-object bytes verified against frozen content hashes at decide and consume.
 - Consume requires exact version id + hash; no mutable Application draft fallback.
 - Application.status='approved' alone does not authorize external actions for a version.
+- R1: version.application_id must equal token/application_id; organisation equality required.
+- R4: decide_approval serializes concurrent decisions via SELECT FOR UPDATE on the token row.
 """
 from __future__ import annotations
 
@@ -226,10 +228,16 @@ async def decide_approval(
     decide: str,
     decided_by: str | None,
 ) -> ApprovalToken:
+    """Serialize concurrent decisions with FOR UPDATE; enforce version↔application identity."""
     if decide not in ("approved", "rejected"):
         raise HTTPException(status_code=400, detail="decide must be approved or rejected")
 
-    result = await db.execute(select(ApprovalToken).where(ApprovalToken.token == token_value))
+    # R4: row lock so only one concurrent decision succeeds
+    result = await db.execute(
+        select(ApprovalToken)
+        .where(ApprovalToken.token == token_value)
+        .with_for_update()
+    )
     row = result.scalar_one_or_none()
     if not row or row.organisation_id != organisation_id:
         raise HTTPException(status_code=404, detail="Approval token not found")
@@ -249,8 +257,16 @@ async def decide_approval(
         )
 
     version = await db.get(ApplicationVersion, row.application_version_id)
-    if not version or version.organisation_id != organisation_id:
-        raise HTTPException(status_code=400, detail="Bound application version missing")
+    # R1: organisation equality + exact application relationship
+    if (
+        not version
+        or version.organisation_id != organisation_id
+        or version.application_id != row.application_id
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Bound application version does not belong to this application",
+        )
     if version.package_hash.lower() != row.package_hash.lower():
         raise HTTPException(
             status_code=400,
@@ -267,7 +283,7 @@ async def decide_approval(
             detail="Frozen package was tampered; approval refused",
         )
 
-    # R1: verify actual evidence object bytes (independent of frontend /verify-objects)
+    # Evidence-object bytes (independent of frontend /verify-objects)
     if decide == "approved":
         await _require_evidence_object_integrity(
             db,
@@ -281,7 +297,7 @@ async def decide_approval(
     row.decided_at = datetime.now(timezone.utc)
 
     app = await db.get(Application, row.application_id)
-    if app:
+    if app and app.organisation_id == organisation_id:
         if decide == "approved":
             if app.status == "pending_approval":
                 assert_transition("pending_approval", "approved")
@@ -309,6 +325,7 @@ async def consume_approval_for_external_action(
     mutable Application draft or treats Application.status alone as sufficient.
     Verifies both package-manifest hash and underlying evidence-object bytes
     before consumption; integrity failure leaves the token unconsumed.
+    R1: version.application_id must equal the consuming application_id.
     """
     if action not in EXTERNAL_ACTIONS:
         raise HTTPException(status_code=400, detail="Not an external action")
@@ -339,33 +356,14 @@ async def consume_approval_for_external_action(
             ApprovalToken.action == action,
             ApprovalToken.status == "approved",
             ApprovalToken.application_version_id == application_version_id,
-            ApprovalToken.package_hash == package_hash.strip().lower()
-            if package_hash == package_hash.strip().lower()
-            else ApprovalToken.package_hash == package_hash.strip(),
         )
     )
-    # Prefer exact hash match; also try case-insensitive by filtering in Python if needed
     tokens = list(result.scalars().all())
     token = None
     for t in tokens:
         if t.package_hash and t.package_hash.lower() == package_hash.strip().lower():
             token = t
             break
-    if not token:
-        # Fallback query without package_hash equality for mixed-case storage
-        result2 = await db.execute(
-            select(ApprovalToken).where(
-                ApprovalToken.application_id == application_id,
-                ApprovalToken.organisation_id == organisation_id,
-                ApprovalToken.action == action,
-                ApprovalToken.status == "approved",
-                ApprovalToken.application_version_id == application_version_id,
-            )
-        )
-        for t in result2.scalars().all():
-            if t.package_hash and t.package_hash.lower() == package_hash.strip().lower():
-                token = t
-                break
 
     if not token:
         raise HTTPException(
@@ -380,8 +378,16 @@ async def consume_approval_for_external_action(
         )
 
     version = await db.get(ApplicationVersion, token.application_version_id)
-    if not version or version.organisation_id != organisation_id:
-        raise HTTPException(status_code=403, detail="Bound application version missing")
+    # R1: organisation + exact application relationship
+    if (
+        not version
+        or version.organisation_id != organisation_id
+        or version.application_id != application_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Bound application version does not belong to this application",
+        )
     if version.package_hash.lower() != token.package_hash.lower():
         raise HTTPException(
             status_code=403,
@@ -397,7 +403,6 @@ async def consume_approval_for_external_action(
             detail="Frozen package was tampered; external action refused",
         )
 
-    # R1: independent evidence-object byte check immediately before consume
     await _require_evidence_object_integrity(
         db,
         version_id=version.id,
