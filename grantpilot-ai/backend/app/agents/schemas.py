@@ -92,6 +92,9 @@ class GenerationMeta(BaseModel):
     estimated_cost_usd: float | None = None
     fallback_reason: str | None = None
     http_status: int | None = None
+    # R3-B: bind mutable draft to application evidence selection
+    evidence_selection_fingerprint: str | None = None
+    selected_document_ids: list[str] | None = None
 
 
 class ProposalDraft(BaseModel):
