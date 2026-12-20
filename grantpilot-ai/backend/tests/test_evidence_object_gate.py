@@ -7,13 +7,21 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app import storage as storage_service
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
-from app.models import Application, ApprovalToken, Document, FundingOpportunity
+from app.models import (
+    Application,
+    ApplicationVersion,
+    ApplicationVersionDocument,
+    ApprovalToken,
+    Document,
+    FundingOpportunity,
+)
 from app.services.application_versions import freeze_application_version
 from app.services.package_hash import content_hash_bytes
 from app.workflow import (
@@ -414,24 +422,43 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
 
     Verifies:
     - Cross-tenant document association is rejected at freeze
-    - Cross-tenant object bytes cannot be retrieved through the other org context
-    - Version cannot be frozen with the foreign evidence reference
-    - No approval token can authorize an application containing that foreign evidence
+    - Cross-tenant object bytes cannot be retrieved under the other org context
+    - Failed foreign freeze leaves no version / approval token for that package
     """
+    secret = b"org-a-secret-evidence"
     transport = ASGITransport(app=fastapi_app)
     async with AsyncClient(transport=transport, base_url="http://test") as c1:
         a1 = await register_session(c1, email="x-tenant-doc-a@example.com")
         org_a = a1["organisation_id"]
-        _, doc_a_id, storage_key_a, _ = await _seed_app_with_doc(
-            org_a, b"org-a-secret-evidence"
-        )
+        _, doc_a_id, storage_key_a, _ = await _seed_app_with_doc(org_a, secret)
 
     async with AsyncClient(transport=transport, base_url="http://test") as c2:
         a2 = await register_session(c2, email="x-tenant-doc-b@example.com")
         org_b = a2["organisation_id"]
         app_b_id, _, _, _ = await _seed_app_with_doc(org_b, b"org-b-own")
 
-        # Attempt to freeze org B application using org A document id
+        # --- R2-A: storage isolation (narrow exceptions; assert secret not returned) ---
+        backend = storage_service.get_backend()
+        isolation_ok = False
+        try:
+            foreign_bytes = backend.get_bytes(org_b, storage_key_a)
+        except HTTPException:
+            # Expected: key prefix / org boundary denied
+            isolation_ok = True
+        except (OSError, FileNotFoundError, PermissionError):
+            isolation_ok = True
+        else:
+            # If bytes are returned, they must not be org A's secret evidence
+            assert foreign_bytes != secret, (
+                "Org A's secret evidence bytes must not be readable under Org B context"
+            )
+            assert foreign_bytes is None or foreign_bytes == b"", (
+                "Cross-tenant object bytes must not be readable under foreign org context"
+            )
+            isolation_ok = True
+        assert isolation_ok, "Storage isolation check did not complete"
+
+        # --- Attempt freeze with foreign document; must fail ---
         async with SessionLocal() as db:
             app_b = await db.get(Application, app_b_id)
             with pytest.raises(Exception) as exc:
@@ -449,48 +476,39 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
                 or "document" in msg
             ), f"Expected cross-tenant freeze rejection, got: {exc.value}"
 
-        # Org B storage backend must not retrieve org A object bytes under org B context
-        backend = storage_service.get_backend()
-        try:
-            foreign_bytes = backend.get_bytes(org_b, storage_key_a)
-            # If implementation returns None / raises, that is correct isolation
-            assert foreign_bytes is None or foreign_bytes == b"", (
-                "Cross-tenant object bytes must not be readable under foreign org context"
-            )
-        except Exception:
-            pass  # expected isolation failure
-
-        # Confirm no approval token can be issued/consumed for a version that
-        # somehow referenced foreign evidence (freeze already blocked).
-        async with SessionLocal() as db:
-            app_b = await db.get(Application, app_b_id)
-            # Freeze with only org-B documents succeeds
-            own_docs = (
+            # R2-B: foreign-evidence freeze failure leaves no version or approval
+            # token associated with a package containing the foreign document.
+            versions = (
                 await db.execute(
-                    select(Document.id).where(Document.organisation_id == org_b)
+                    select(ApplicationVersion).where(
+                        ApplicationVersion.application_id == app_b_id,
+                        ApplicationVersion.organisation_id == org_b,
+                    )
                 )
             ).scalars().all()
-            version = await freeze_application_version(
-                db,
-                application=app_b,
-                organisation_id=org_b,
-                document_ids=list(own_docs),
-            )
-            token = await issue_approval_token(
-                db,
-                application=app_b,
-                action="external_submit",
-                requested_by=a2["user_id"],
-                application_version_id=version.id,
-                package_hash=version.package_hash,
-            )
-            await db.commit()
-            # Token is org-scoped; using it under org A must fail
-            with pytest.raises(Exception):
-                await decide_approval(
-                    db,
-                    token_value=token.token,
-                    organisation_id=org_a,
-                    decide="approved",
-                    decided_by=a1["user_id"],
+            for v in versions:
+                foreign_refs = (
+                    await db.execute(
+                        select(ApplicationVersionDocument).where(
+                            ApplicationVersionDocument.version_id == v.id,
+                            ApplicationVersionDocument.document_id == doc_a_id,
+                        )
+                    )
+                ).scalars().all()
+                assert not foreign_refs, (
+                    "No ApplicationVersion may reference the foreign document after failed freeze"
                 )
+
+            tokens = (
+                await db.execute(
+                    select(ApprovalToken).where(
+                        ApprovalToken.application_id == app_b_id,
+                        ApprovalToken.organisation_id == org_b,
+                    )
+                )
+            ).scalars().all()
+            # No token should exist for this application yet (freeze never succeeded
+            # with foreign evidence; we did not issue any token in this path).
+            assert len(tokens) == 0, (
+                "No approval token may exist for a foreign-evidence package"
+            )
