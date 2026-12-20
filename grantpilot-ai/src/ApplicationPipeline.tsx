@@ -485,6 +485,15 @@ export function ApplicationPipeline({
         </div>
       </div>
 
+      {apps.length === 0 && !busy && (
+        <div className="form-card" style={{ marginBottom: 16 }} data-testid="no-applications">
+          <p style={{ fontSize: 13 }}>
+            No applications yet. Select an opportunity above and create an application to begin
+            eligibility, drafting, freeze, and founder approval.
+          </p>
+        </div>
+      )}
+
       {apps.length > 0 && (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
           {apps.map((a) => (
@@ -654,9 +663,20 @@ export function ApplicationPipeline({
                       style={{ width: "100%", fontSize: 12 }}
                     />
                   </label>
+                  {(s.gaps || []).length > 0 && (
+                    <p style={{ fontSize: 11 }} data-testid={`section-gaps-${i}`}>
+                      Gaps: {(s.gaps || []).join(", ")}
+                    </p>
+                  )}
                 </div>
               ))}
+              {(draft?.gaps_summary || []).length > 0 && (
+                <p style={{ fontSize: 12, marginTop: 8 }} data-testid="gaps-summary">
+                  Overall gaps: {(draft?.gaps_summary || []).join("; ")}
+                </p>
+              )}
               <div className="form-actions" style={{ marginTop: 12 }}>
+                <span>Edits after freeze require a new freeze and approval</span>
                 <button
                   className="secondary-button"
                   type="button"
@@ -668,10 +688,21 @@ export function ApplicationPipeline({
                 </button>
               </div>
               {quality && (
-                <p style={{ fontSize: 12, marginTop: 8 }}>
-                  Quality: risk {quality.risk_level || "n/a"} · pending allowed{" "}
-                  {String(quality.approved_for_pending)}
-                </p>
+                <div style={{ marginTop: 12 }} data-testid="quality-review">
+                  <p style={{ fontSize: 12 }}>
+                    Quality review · risk <b>{quality.risk_level || "n/a"}</b> · pending allowed{" "}
+                    {String(quality.approved_for_pending)}
+                  </p>
+                  {(quality.flags || []).length > 0 && (
+                    <ul style={{ fontSize: 12, paddingLeft: 18, marginTop: 6 }}>
+                      {(quality.flags || []).map((f) => (
+                        <li key={f.code}>
+                          <b>{f.severity}</b> [{f.code}]: {f.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -693,8 +724,43 @@ export function ApplicationPipeline({
                   Package preview · status <b>{preview.status}</b> · action{" "}
                   {preview.action_being_approved}
                 </p>
+                {preview.opportunity && (
+                  <div style={{ marginTop: 8 }} data-testid="preview-opportunity">
+                    <p>
+                      Opportunity: <b>{preview.opportunity.title || "—"}</b>
+                      {preview.opportunity.funder ? ` · ${preview.opportunity.funder}` : ""}
+                    </p>
+                    <p>
+                      Verification: <b>{preview.opportunity.verification_status || "unknown"}</b>
+                      {preview.opportunity.last_checked_at
+                        ? ` · last checked ${preview.opportunity.last_checked_at}`
+                        : ""}
+                    </p>
+                    {preview.opportunity.source_url && (
+                      <p>
+                        Source:{" "}
+                        <a href={preview.opportunity.source_url} target="_blank" rel="noreferrer">
+                          {preview.opportunity.source_url}
+                        </a>
+                      </p>
+                    )}
+                  </div>
+                )}
+                {(preview.documents || []).length > 0 && (
+                  <div style={{ marginTop: 8 }} data-testid="preview-documents">
+                    <p>Supporting documents ({preview.documents.length}):</p>
+                    <ul style={{ paddingLeft: 18 }}>
+                      {preview.documents.map((d) => (
+                        <li key={d.id}>
+                          {d.filename} ({d.category})
+                          {d.content_hash ? ` · ${d.content_hash.slice(0, 12)}…` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {(preview.warnings || []).length > 0 && (
-                  <p>{preview.warnings.join(" · ")}</p>
+                  <p style={{ marginTop: 8 }}>{preview.warnings.join(" · ")}</p>
                 )}
               </div>
             )}
