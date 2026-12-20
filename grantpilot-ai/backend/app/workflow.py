@@ -3,6 +3,7 @@
 Stage 2A R4: approval tokens bind to immutable application_version_id + package_hash.
 - Unbound legacy tokens rejected at decide and consume.
 - Package hash recomputed from frozen version before decide.
+- Evidence-object bytes verified against frozen content hashes at decide and consume.
 - Consume requires exact version id + hash; no mutable Application draft fallback.
 - Application.status='approved' alone does not authorize external actions for a version.
 """
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Application, ApplicationVersion, ApprovalToken
 from app.services.application_versions import verify_version_hash
+from app.services.evidence_object_integrity import verify_evidence_objects
 
 TRANSITIONS: dict[str, set[str]] = {
     "discovered": {"eligibility", "rejected"},
@@ -132,6 +134,40 @@ async def _require_version_binding(
     return version
 
 
+async def _require_evidence_object_integrity(
+    db: AsyncSession,
+    *,
+    version_id: str,
+    organisation_id: str,
+    status_code: int = 400,
+) -> None:
+    """Fail closed if any frozen evidence object is missing, unreadable, or modified.
+
+    Distinct from package-manifest verification. Does not advance state or consume tokens.
+    """
+    objects = await verify_evidence_objects(
+        db, version_id=version_id, organisation_id=organisation_id
+    )
+    if not objects.get("all_match", False):
+        bad = [
+            d
+            for d in (objects.get("documents") or [])
+            if not d.get("matches")
+        ]
+        detail_parts = [
+            f"{d.get('filename') or d.get('document_id')}:{d.get('status')}"
+            for d in bad
+        ] or ["unknown mismatch"]
+        raise HTTPException(
+            status_code=status_code,
+            detail=(
+                "Evidence object integrity failed; "
+                + "; ".join(detail_parts)
+                + ". Re-freeze required after restoring matching objects."
+            ),
+        )
+
+
 async def issue_approval_token(
     db: AsyncSession,
     *,
@@ -231,6 +267,15 @@ async def decide_approval(
             detail="Frozen package was tampered; approval refused",
         )
 
+    # R1: verify actual evidence object bytes (independent of frontend /verify-objects)
+    if decide == "approved":
+        await _require_evidence_object_integrity(
+            db,
+            version_id=version.id,
+            organisation_id=organisation_id,
+            status_code=400,
+        )
+
     row.status = decide
     row.decided_by = decided_by
     row.decided_at = datetime.now(timezone.utc)
@@ -262,6 +307,8 @@ async def consume_approval_for_external_action(
 
     Requires exact application_version_id + package_hash. Never falls back to
     mutable Application draft or treats Application.status alone as sufficient.
+    Verifies both package-manifest hash and underlying evidence-object bytes
+    before consumption; integrity failure leaves the token unconsumed.
     """
     if action not in EXTERNAL_ACTIONS:
         raise HTTPException(status_code=400, detail="Not an external action")
@@ -349,6 +396,14 @@ async def consume_approval_for_external_action(
             status_code=403,
             detail="Frozen package was tampered; external action refused",
         )
+
+    # R1: independent evidence-object byte check immediately before consume
+    await _require_evidence_object_integrity(
+        db,
+        version_id=version.id,
+        organisation_id=organisation_id,
+        status_code=403,
+    )
 
     expires = _as_utc(token.expires_at)
     if expires and expires < datetime.now(timezone.utc):
