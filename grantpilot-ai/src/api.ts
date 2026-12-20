@@ -138,6 +138,7 @@ export type ApprovalPreview = {
     verification_status: string | null;
     last_checked_at: string | null;
     source_url: string | null;
+    application_url?: string | null;
   };
   eligibility: unknown;
   draft: {
@@ -391,6 +392,17 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     }) as Promise<ApplicationRecord>,
+
+  /** R3: list documents associated with an application. */
+  listApplicationDocuments: (application_id: string) =>
+    request(`/api/v1/applications/${application_id}/documents`) as Promise<DocumentMeta[]>,
+
+  /** R3: replace application evidence associations (transactional). */
+  setApplicationDocuments: (application_id: string, document_ids: string[]) =>
+    request(`/api/v1/applications/${application_id}/documents`, {
+      method: "PUT",
+      body: JSON.stringify({ document_ids }),
+    }) as Promise<DocumentMeta[]>,
 
   /** Stage 2A: freeze immutable package snapshot. */
   freezeApplicationVersion: (
