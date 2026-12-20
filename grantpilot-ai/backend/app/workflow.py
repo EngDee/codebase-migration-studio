@@ -8,6 +8,8 @@ Stage 2A R4: approval tokens bind to immutable application_version_id + package_
 - Application.status='approved' alone does not authorize external actions for a version.
 - R1: version.application_id must equal token/application_id; organisation equality required.
 - R4: decide_approval serializes concurrent decisions via SELECT FOR UPDATE on the token row.
+- At most one pending token per application/version/action.
+- Rejected decisions return the application to editable draft.
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ TRANSITIONS: dict[str, set[str]] = {
     "pending_approval": {"approved", "rejected", "draft"},
     "approved": {"submitted", "rejected"},
     "submitted": set(),
-    "rejected": set(),
+    "rejected": {"draft"},
 }
 
 EXTERNAL_ACTIONS = frozenset({"external_submit", "send_funder_email"})
@@ -124,7 +126,6 @@ async def _require_version_binding(
             status_code=400,
             detail="package_hash does not match the frozen application version",
         )
-    # Reject tampered frozen snapshot before binding a new token
     check = await verify_version_hash(
         db, version_id=version.id, organisation_id=organisation_id
     )
@@ -143,10 +144,6 @@ async def _require_evidence_object_integrity(
     organisation_id: str,
     status_code: int = 400,
 ) -> None:
-    """Fail closed if any frozen evidence object is missing, unreadable, or modified.
-
-    Distinct from package-manifest verification. Does not advance state or consume tokens.
-    """
     objects = await verify_evidence_objects(
         db, version_id=version_id, organisation_id=organisation_id
     )
@@ -190,22 +187,50 @@ async def issue_approval_token(
             detail="Application must be in draft or pending_approval to request approval",
         )
 
+    # Serialize concurrent issuance on the application row
+    locked = await db.execute(
+        select(Application)
+        .where(
+            Application.id == application.id,
+            Application.organisation_id == application.organisation_id,
+        )
+        .with_for_update()
+    )
+    app_row = locked.scalar_one_or_none()
+    if not app_row:
+        raise HTTPException(status_code=404, detail="Application not found")
+
     version = await _require_version_binding(
         db,
-        organisation_id=application.organisation_id,
-        application_id=application.id,
+        organisation_id=app_row.organisation_id,
+        application_id=app_row.id,
         application_version_id=application_version_id or "",
         package_hash=package_hash or "",
     )
 
-    if application.status == "draft":
+    existing_pending = await db.execute(
+        select(ApprovalToken).where(
+            ApprovalToken.application_id == app_row.id,
+            ApprovalToken.organisation_id == app_row.organisation_id,
+            ApprovalToken.action == action,
+            ApprovalToken.status == "pending",
+            ApprovalToken.application_version_id == version.id,
+        )
+    )
+    if existing_pending.scalars().first():
+        raise HTTPException(
+            status_code=400,
+            detail="A pending approval already exists for this application version and action",
+        )
+
+    if app_row.status == "draft":
         assert_transition("draft", "pending_approval")
-        application.status = "pending_approval"
+        app_row.status = "pending_approval"
 
     token = ApprovalToken(
         token=secrets.token_urlsafe(24),
-        application_id=application.id,
-        organisation_id=application.organisation_id,
+        application_id=app_row.id,
+        organisation_id=app_row.organisation_id,
         action=action,
         status="pending",
         requested_by=requested_by,
@@ -232,7 +257,6 @@ async def decide_approval(
     if decide not in ("approved", "rejected"):
         raise HTTPException(status_code=400, detail="decide must be approved or rejected")
 
-    # R4: row lock so only one concurrent decision succeeds
     result = await db.execute(
         select(ApprovalToken)
         .where(ApprovalToken.token == token_value)
@@ -249,7 +273,6 @@ async def decide_approval(
         row.status = "expired"
         raise HTTPException(status_code=400, detail="Approval token expired")
 
-    # R4: reject unbound legacy tokens at decision time
     if not row.application_version_id or not row.package_hash:
         raise HTTPException(
             status_code=400,
@@ -257,7 +280,6 @@ async def decide_approval(
         )
 
     version = await db.get(ApplicationVersion, row.application_version_id)
-    # R1: organisation equality + exact application relationship
     if (
         not version
         or version.organisation_id != organisation_id
@@ -273,7 +295,6 @@ async def decide_approval(
             detail="Approval token package_hash is stale relative to frozen version",
         )
 
-    # Recompute frozen package hash before accepting approval
     check = await verify_version_hash(
         db, version_id=version.id, organisation_id=organisation_id
     )
@@ -283,7 +304,6 @@ async def decide_approval(
             detail="Frozen package was tampered; approval refused",
         )
 
-    # Evidence-object bytes (independent of frontend /verify-objects)
     if decide == "approved":
         await _require_evidence_object_integrity(
             db,
@@ -303,7 +323,10 @@ async def decide_approval(
                 assert_transition("pending_approval", "approved")
                 app.status = "approved"
         else:
-            if app.status in TRANSITIONS and "rejected" in TRANSITIONS[app.status]:
+            # Preferred recovery: return to editable draft; rejected token stays audit-only
+            if app.status == "pending_approval":
+                app.status = "draft"
+            elif app.status in TRANSITIONS and "rejected" in TRANSITIONS[app.status]:
                 app.status = "rejected"
 
     return row
@@ -319,14 +342,7 @@ async def consume_approval_for_external_action(
     application_version_id: str | None = None,
     package_hash: str | None = None,
 ) -> ApprovalToken:
-    """Atomically consume one approved token — resists concurrent double-spend.
-
-    Requires exact application_version_id + package_hash. Never falls back to
-    mutable Application draft or treats Application.status alone as sufficient.
-    Verifies both package-manifest hash and underlying evidence-object bytes
-    before consumption; integrity failure leaves the token unconsumed.
-    R1: version.application_id must equal the consuming application_id.
-    """
+    """Atomically consume one approved token — resists concurrent double-spend."""
     if action not in EXTERNAL_ACTIONS:
         raise HTTPException(status_code=400, detail="Not an external action")
 
@@ -378,7 +394,6 @@ async def consume_approval_for_external_action(
         )
 
     version = await db.get(ApplicationVersion, token.application_version_id)
-    # R1: organisation + exact application relationship
     if (
         not version
         or version.organisation_id != organisation_id
