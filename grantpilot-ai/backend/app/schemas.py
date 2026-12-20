@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
@@ -148,7 +148,25 @@ class ApplicationVersionDetailOut(ApplicationVersionOut):
 
 
 class FreezeVersionIn(BaseModel):
-    """Freeze the complete saved application evidence set (no subset selection)."""
+    """Freeze the complete saved application evidence set.
+
+    document_ids is rejected when provided — callers must save associations via
+    PUT /applications/{id}/documents first.
+    """
 
     freeze_note: str | None = Field(default=None, max_length=500)
     declarations: dict | None = None
+    document_ids: list[str] | None = Field(
+        default=None,
+        description="Deprecated: rejected. Save associations before freeze.",
+    )
+
+    @field_validator("document_ids")
+    @classmethod
+    def _reject_document_ids(cls, v: list[str] | None) -> list[str] | None:
+        if v is not None:
+            raise ValueError(
+                "document_ids is not accepted on freeze; "
+                "save the complete evidence selection via PUT /applications/{id}/documents first"
+            )
+        return v
