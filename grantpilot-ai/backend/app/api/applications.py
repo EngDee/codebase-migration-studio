@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -16,12 +17,16 @@ from app.models import (
     Application,
     ApprovalToken,
     Document,
-    DocumentFact,
     FundingOpportunity,
     StartupProfile,
     User,
 )
 from app.schemas import ApplicationVersionDetailOut, ApplicationVersionOut, FreezeVersionIn
+from app.services.application_evidence import (
+    confirmed_facts_for_documents,
+    list_application_documents,
+    set_application_documents,
+)
 from app.services.application_versions import (
     freeze_application_version,
     get_version,
@@ -114,6 +119,19 @@ class SaveDraftIn(BaseModel):
     sections: list[DraftSectionEdit]
 
 
+class SetApplicationDocumentsIn(BaseModel):
+    document_ids: list[str] = Field(default_factory=list)
+
+
+class ApplicationDocumentOut(BaseModel):
+    id: str
+    filename: str
+    category: str
+    content_hash: str | None = None
+    size_bytes: int = 0
+    content_type: str | None = None
+
+
 def _gate_or_400(opp: FundingOpportunity, *, for_external_action: bool = False) -> None:
     try:
         assert_opportunity_usable(opp, for_external_action=for_external_action)
@@ -121,30 +139,22 @@ def _gate_or_400(opp: FundingOpportunity, *, for_external_action: bool = False) 
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-async def _confirmed_facts(db, org_id: str) -> list[dict]:
-    facts_result = await db.execute(
-        select(DocumentFact).where(
-            DocumentFact.organisation_id == org_id,
-            DocumentFact.status == "confirmed",
-        )
-    )
-    return [
-        {
-            "id": f.id,
-            "fact_id": f.id,
-            "evidence_id": f.id,
-            "fact_key": f.fact_key,
-            "fact_value": f.fact_value,
-            "page_ref": f.page_ref,
-            "page_ref_approximate": bool(
-                f.page_ref and str(f.page_ref).startswith("approx_")
-            ),
-            "excerpt": f.excerpt,
-            "document_id": f.document_id,
-            "confirmed_by": f.confirmed_by,
-        }
-        for f in facts_result.scalars().all()
-    ]
+def _safe_http_url(value: str | None) -> str | None:
+    """Return value only when it is an absolute http(s) URL; otherwise None."""
+    if not value or not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if not parsed.netloc:
+        return None
+    return raw
 
 
 def _trusted_ids_from_draft(draft: ProposalDraft) -> set[str]:
@@ -157,6 +167,18 @@ def _trusted_ids_from_draft(draft: ProposalDraft) -> set[str]:
             if e.evidence_id and e.kind == "document_fact":
                 ids.add(e.evidence_id)
     return ids
+
+
+def _assert_evidence_mutable(app: Application) -> None:
+    """Reject association changes while an approval is pending or already approved."""
+    if app.status in ("pending_approval", "approved", "submitted"):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot change application evidence while status is {app.status}; "
+                "reject the pending approval or create a new freeze after returning to draft"
+            ),
+        )
 
 
 @router.get("", response_model=list[ApplicationOut])
@@ -190,6 +212,68 @@ async def get_application(application_id: str, ctx: CurrentContext, db: DbSessio
     return await get_org_application(db, application_id, ctx["organisation_id"])
 
 
+@router.get("/{application_id}/documents", response_model=list[ApplicationDocumentOut])
+async def list_app_documents(application_id: str, ctx: CurrentContext, db: DbSession):
+    """List documents explicitly associated with this application (R3)."""
+    org_id = ctx["organisation_id"]
+    await get_org_application(db, application_id, org_id)
+    docs = await list_application_documents(
+        db, application_id=application_id, organisation_id=org_id
+    )
+    return [
+        ApplicationDocumentOut(
+            id=d.id,
+            filename=d.filename,
+            category=d.category,
+            content_hash=d.content_hash,
+            size_bytes=d.size_bytes or 0,
+            content_type=d.content_type,
+        )
+        for d in docs
+    ]
+
+
+@router.put("/{application_id}/documents", response_model=list[ApplicationDocumentOut])
+async def replace_app_documents(
+    application_id: str,
+    body: SetApplicationDocumentsIn,
+    ctx: CurrentContext,
+    db: DbSession,
+):
+    """Replace application evidence associations (R3). Transactional; no partial updates."""
+    org_id = ctx["organisation_id"]
+    app = await get_org_application(db, application_id, org_id)
+    _assert_evidence_mutable(app)
+    await set_application_documents(
+        db,
+        application_id=application_id,
+        organisation_id=org_id,
+        document_ids=body.document_ids or [],
+    )
+    await write_audit(
+        db,
+        "application.documents_set",
+        org_id,
+        ctx["user_id"],
+        f"{application_id}:count={len(body.document_ids or [])}",
+    )
+    await db.commit()
+    docs = await list_application_documents(
+        db, application_id=application_id, organisation_id=org_id
+    )
+    return [
+        ApplicationDocumentOut(
+            id=d.id,
+            filename=d.filename,
+            category=d.category,
+            content_hash=d.content_hash,
+            size_bytes=d.size_bytes or 0,
+            content_type=d.content_type,
+        )
+        for d in docs
+    ]
+
+
 @router.post("/{application_id}/versions", response_model=ApplicationVersionOut)
 async def freeze_version(
     application_id: str,
@@ -199,7 +283,7 @@ async def freeze_version(
 ):
     """Freeze an immutable package snapshot (evidence refs + package_hash).
 
-    R2 behaviour: when body.document_ids is provided, those org-owned documents
+    R2/R3 behaviour: when body.document_ids is provided, those org-owned documents
     are associated to the application (application_documents) if missing and
     included in the frozen manifest. Unselected documents are excluded.
     When document_ids is omitted, existing application_documents associations
@@ -277,12 +361,7 @@ async def verify_application_version_hash(
 async def verify_application_version_objects(
     application_id: str, version_id: str, ctx: CurrentContext, db: DbSession
 ):
-    """R3: Verify underlying evidence object bytes against frozen content_hash.
-
-    Distinct from verify-hash (manifest). Checks organisation ownership,
-    application/version relationship, retrieves stored object bytes, and
-    compares SHA-256 to each frozen ApplicationVersionDocument.content_hash.
-    """
+    """Verify underlying evidence object bytes against frozen content_hash."""
     org_id = ctx["organisation_id"]
     await get_org_application(db, application_id, org_id)
     version = await get_version(db, version_id=version_id, organisation_id=org_id)
@@ -328,6 +407,11 @@ async def run_eligibility_step(application_id: str, ctx: CurrentContext, db: DbS
 
 @router.post("/{application_id}/run-draft", response_model=ApplicationOut)
 async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession):
+    """Generate proposal from application-scoped evidence only (R3).
+
+    Does not fall back to the organisation document inventory when no
+    documents are associated — returns 400 selection-required instead.
+    """
     org_id = ctx["organisation_id"]
     app = await get_org_application(db, application_id, org_id)
     profile = await db.execute(
@@ -340,12 +424,26 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity missing")
     _gate_or_400(opp)
-    docs = await db.execute(select(Document).where(Document.organisation_id == org_id))
+
+    # R3: application-scoped documents only — never org-wide inventory
+    app_docs = await list_application_documents(
+        db, application_id=application_id, organisation_id=org_id
+    )
+    if not app_docs:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No documents selected for this application. "
+                "Associate evidence via PUT /applications/{id}/documents before drafting."
+            ),
+        )
     doc_snaps = [
-        DocumentSnapshot(filename=d.filename, category=d.category)
-        for d in docs.scalars().all()
+        DocumentSnapshot(filename=d.filename, category=d.category) for d in app_docs
     ]
-    confirmed = await _confirmed_facts(db, org_id)
+    doc_ids = [d.id for d in app_docs]
+    confirmed = await confirmed_facts_for_documents(
+        db, organisation_id=org_id, document_ids=doc_ids
+    )
 
     draft = await generate_proposal(
         ProfileSnapshot(
@@ -371,9 +469,19 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
         confirmed_facts=confirmed,
     )
     validated = await validate_evidence_refs(db, org_id, draft.evidence_used or [])
+    # Drop any evidence refs that point at documents outside the selection
+    selected_set = set(doc_ids)
+    validated = [
+        e for e in validated
+        if not getattr(e, "document_id", None) or e.document_id in selected_set
+    ]
     draft.evidence_used = validated
     for section in draft.sections:
-        section.evidence = await validate_evidence_refs(db, org_id, section.evidence or [])
+        section_refs = await validate_evidence_refs(db, org_id, section.evidence or [])
+        section.evidence = [
+            e for e in section_refs
+            if not getattr(e, "document_id", None) or e.document_id in selected_set
+        ]
     trusted = _trusted_ids_from_draft(draft)
     quality = review_draft(draft, trusted_evidence_ids=trusted)
     app.draft_json = draft.model_dump_json()
@@ -388,7 +496,7 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
         "application.draft",
         org_id,
         ctx["user_id"],
-        f"{app.id}:mode={draft.mode}:facts={len(confirmed)}",
+        f"{app.id}:mode={draft.mode}:docs={len(app_docs)}:facts={len(confirmed)}",
     )
     await db.commit()
     await db.refresh(app)
@@ -485,14 +593,15 @@ async def save_draft(
 
 @router.get("/{application_id}/approval-preview")
 async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSession):
-    """Founder-facing package before approve: opportunity, eligibility, draft, docs, warnings."""
+    """Founder-facing package before approve: opportunity, eligibility, draft, docs, warnings.
+
+    Documents list is application-scoped (R3) — not the organisation inventory.
+    """
     org_id = ctx["organisation_id"]
     app = await get_org_application(db, application_id, org_id)
     opp = await db.get(FundingOpportunity, app.opportunity_id)
-    docs = list(
-        (
-            await db.execute(select(Document).where(Document.organisation_id == org_id))
-        ).scalars().all()
+    docs = await list_application_documents(
+        db, application_id=application_id, organisation_id=org_id
     )
     pending_tokens = list(
         (
@@ -517,6 +626,11 @@ async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSessi
         warnings.append(f"Opportunity verification_status={opp.verification_status}")
     if quality and quality.get("approved_for_pending") is False:
         warnings.append("Quality officer blocked pending approval")
+    if not docs:
+        warnings.append("No documents associated with this application")
+
+    source_url = _safe_http_url(opp.source_url if opp else None)
+    application_url = _safe_http_url(getattr(opp, "application_url", None) if opp else None)
 
     return {
         "application_id": app.id,
@@ -527,7 +641,8 @@ async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSessi
             "funder": opp.funder if opp else None,
             "verification_status": opp.verification_status if opp else None,
             "last_checked_at": opp.last_checked_at.isoformat() if opp and opp.last_checked_at else None,
-            "source_url": opp.source_url if opp else None,
+            "source_url": source_url,
+            "application_url": application_url,
         },
         "eligibility": eligibility,
         "draft": draft,
