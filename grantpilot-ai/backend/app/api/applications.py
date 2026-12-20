@@ -12,11 +12,16 @@ from sqlalchemy import select
 from app.agents.eligibility import assess_eligibility_from_models
 from app.agents.quality import review_draft
 from app.agents.schemas import DocumentSnapshot, OpportunitySnapshot, ProfileSnapshot, ProposalDraft
+from app.api.applications_evidence_ops import (
+    assert_draft_editable,
+    assert_evidence_mutable,
+    build_immutable_approval_preview,
+    lock_and_load_fingerprint,
+    require_draft_fingerprint_match,
+)
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import (
     Application,
-    ApprovalToken,
-    Document,
     FundingOpportunity,
     StartupProfile,
     User,
@@ -24,17 +29,21 @@ from app.models import (
 from app.schemas import ApplicationVersionDetailOut, ApplicationVersionOut, FreezeVersionIn
 from app.services.application_evidence import (
     confirmed_facts_for_documents,
+    documents_to_fingerprint_rows,
     list_application_documents,
+    load_evidence_for_fingerprint,
     set_application_documents,
 )
 from app.services.application_versions import (
     freeze_application_version,
     get_version,
     list_versions,
+    lock_application,
     verify_version_hash,
 )
 from app.services.evidence import filter_section_evidence_after_edit, validate_evidence_refs
 from app.services.evidence_fingerprint import (
+    EvidenceFingerprintError,
     compute_evidence_fingerprint,
     fingerprint_from_draft,
 )
@@ -158,6 +167,9 @@ def _safe_http_url(value: str | None) -> str | None:
         return None
     if not parsed.netloc:
         return None
+    # Reject URLs with embedded credentials
+    if parsed.username is not None or parsed.password is not None:
+        return None
     return raw
 
 
@@ -173,57 +185,17 @@ def _trusted_ids_from_draft(draft: ProposalDraft) -> set[str]:
     return ids
 
 
-def _assert_evidence_mutable(app: Application) -> None:
-    """Reject association changes while an approval is pending or already approved."""
-    if app.status in ("pending_approval", "approved", "submitted"):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Cannot change application evidence while status is {app.status}; "
-                "reject the pending approval or create a new freeze after returning to draft"
-            ),
-        )
-
-
-def _assert_freeze_allowed(app: Application) -> None:
-    """R3-C: no new package freeze while pending, approved, or submitted."""
-    if app.status in ("pending_approval", "approved", "submitted"):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Cannot freeze a new package while status is {app.status}; "
-                "reject the pending approval or wait until the application returns to draft"
-            ),
-        )
-    if app.status not in ("draft", "eligibility", "discovered"):
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot freeze application in current status",
-        )
-
-
 async def _current_evidence_fingerprint(
     db: DbSession,
     *,
     application_id: str,
     organisation_id: str,
 ) -> tuple[str, list]:
-    """Compute fingerprint for current application associations + confirmed facts."""
-    app_docs = await list_application_documents(
+    """Canonical fingerprint for current associations + confirmed facts (schema v2)."""
+    docs, _facts, fp = await load_evidence_for_fingerprint(
         db, application_id=application_id, organisation_id=organisation_id
     )
-    doc_ids = [d.id for d in app_docs]
-    content_hashes = {d.id: d.content_hash for d in app_docs}
-    confirmed = await confirmed_facts_for_documents(
-        db, organisation_id=organisation_id, document_ids=doc_ids
-    )
-    fact_ids = [str(f.get("id") or f.get("fact_id") or "") for f in confirmed]
-    fp = compute_evidence_fingerprint(
-        document_ids=doc_ids,
-        content_hashes=content_hashes,
-        fact_ids=fact_ids,
-    )
-    return fp, app_docs
+    return fp, docs
 
 
 @router.get("", response_model=list[ApplicationOut])
@@ -285,10 +257,10 @@ async def replace_app_documents(
     ctx: CurrentContext,
     db: DbSession,
 ):
-    """Replace application evidence associations (R3). Transactional; invalidate draft."""
+    """Replace application evidence associations (R3). Locked; invalidate draft."""
     org_id = ctx["organisation_id"]
-    app = await get_org_application(db, application_id, org_id)
-    _assert_evidence_mutable(app)
+    app = await lock_application(db, application_id, org_id)
+    assert_evidence_mutable(app)
     await set_application_documents(
         db,
         application_id=application_id,
@@ -329,70 +301,18 @@ async def freeze_version(
     ctx: CurrentContext,
     db: DbSession,
 ):
-    """Freeze an immutable package snapshot (evidence refs + package_hash).
+    """Freeze an immutable package snapshot (complete saved associations only).
 
     R3-C: reject while pending_approval / approved / submitted.
     R3-B: require draft fingerprint to match current evidence selection.
-    Optional document_ids may only be a subset of already-associated documents;
-    they cannot silently expand the selection or bypass empty associations.
+    document_ids is rejected by schema and domain service — pass None always.
     """
     org_id = ctx["organisation_id"]
-    app = await get_org_application(db, application_id, org_id)
-    _assert_freeze_allowed(app)
-
-    current_fp, app_docs = await _current_evidence_fingerprint(
+    # Lock first — before any security-critical checks that depend on current state
+    app, _docs, _facts, current_fp = await lock_and_load_fingerprint(
         db, application_id=application_id, organisation_id=org_id
     )
-    if not app_docs:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "No documents selected for this application. "
-                "Associate evidence via PUT /applications/{id}/documents before freeze."
-            ),
-        )
-
-    draft_obj = None
-    if app.draft_json:
-        try:
-            draft_obj = json.loads(app.draft_json)
-        except json.JSONDecodeError:
-            draft_obj = None
-    draft_fp = fingerprint_from_draft(draft_obj if isinstance(draft_obj, dict) else None)
-    if not draft_fp:
-        raise HTTPException(
-            status_code=400,
-            detail="No draft bound to current evidence — run draft generation before freeze",
-        )
-    if draft_fp != current_fp:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Evidence selection fingerprint does not match the draft. "
-                "Re-run draft generation after changing application documents."
-            ),
-        )
-
-    # Optional document_ids: subset of saved associations only (no silent expand)
-    freeze_doc_ids = body.document_ids
-    if freeze_doc_ids is not None:
-        assoc_ids = {d.id for d in app_docs}
-        requested = list(dict.fromkeys([d for d in freeze_doc_ids if d]))
-        extra = [d for d in requested if d not in assoc_ids]
-        if extra:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "document_ids includes documents not associated with this application; "
-                    "save associations first via PUT /applications/{id}/documents"
-                ),
-            )
-        if not requested:
-            raise HTTPException(
-                status_code=400,
-                detail="document_ids cannot be empty when provided",
-            )
-        freeze_doc_ids = requested
+    await require_draft_fingerprint_match(app, current_fp)
 
     version = await freeze_application_version(
         db,
@@ -401,7 +321,7 @@ async def freeze_version(
         created_by=ctx["user_id"],
         freeze_note=body.freeze_note,
         declarations=body.declarations,
-        document_ids=freeze_doc_ids,
+        document_ids=None,
     )
     await write_audit(
         db,
@@ -513,9 +433,12 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
     Does not fall back to the organisation document inventory when no
     documents are associated — returns 400 selection-required instead.
     Stores evidence_selection_fingerprint in generation_meta (R3-B).
+    Locks the application row for the full generate+commit window.
     """
     org_id = ctx["organisation_id"]
-    app = await get_org_application(db, application_id, org_id)
+    app = await lock_application(db, application_id, org_id)
+    assert_draft_editable(app)
+
     profile = await db.execute(
         select(StartupProfile).where(StartupProfile.organisation_id == org_id)
     )
@@ -527,32 +450,14 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
         raise HTTPException(status_code=404, detail="Opportunity missing")
     _gate_or_400(opp)
 
-    # R3: application-scoped documents only — never org-wide inventory
-    app_docs = await list_application_documents(
+    # Canonical evidence load + fingerprint (fail-closed)
+    app_docs, confirmed, evidence_fp = await load_evidence_for_fingerprint(
         db, application_id=application_id, organisation_id=org_id
     )
-    if not app_docs:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "No documents selected for this application. "
-                "Associate evidence via PUT /applications/{id}/documents before drafting."
-            ),
-        )
     doc_snaps = [
         DocumentSnapshot(filename=d.filename, category=d.category) for d in app_docs
     ]
     doc_ids = [d.id for d in app_docs]
-    content_hashes = {d.id: d.content_hash for d in app_docs}
-    confirmed = await confirmed_facts_for_documents(
-        db, organisation_id=org_id, document_ids=doc_ids
-    )
-    fact_ids = [str(f.get("id") or f.get("fact_id") or "") for f in confirmed]
-    evidence_fp = compute_evidence_fingerprint(
-        document_ids=doc_ids,
-        content_hashes=content_hashes,
-        fact_ids=fact_ids,
-    )
 
     draft = await generate_proposal(
         ProfileSnapshot(
@@ -577,8 +482,21 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
         doc_snaps,
         confirmed_facts=confirmed,
     )
+
+    # Re-check fingerprint before commit to prevent stale overwrite
+    _, _, post_fp = await load_evidence_for_fingerprint(
+        db, application_id=application_id, organisation_id=org_id
+    )
+    if post_fp != evidence_fp:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Evidence selection changed during draft generation; "
+                "re-run after confirming document associations"
+            ),
+        )
+
     validated = await validate_evidence_refs(db, org_id, draft.evidence_used or [])
-    # Drop any evidence refs that point at documents outside the selection
     selected_set = set(doc_ids)
     validated = [
         e for e in validated
@@ -591,7 +509,6 @@ async def run_draft_step(application_id: str, ctx: CurrentContext, db: DbSession
             e for e in section_refs
             if not getattr(e, "document_id", None) or e.document_id in selected_set
         ]
-    # R3-B: bind draft to evidence fingerprint
     meta = dict(draft.generation_meta or {}) if getattr(draft, "generation_meta", None) else {}
     meta["evidence_selection_fingerprint"] = evidence_fp
     meta["selected_document_ids"] = sorted(doc_ids)
@@ -627,9 +544,8 @@ async def save_draft(
 ):
     """Founder section-level edits; preserve valid section evidence or drop unsupported refs."""
     org_id = ctx["organisation_id"]
-    app = await get_org_application(db, application_id, org_id)
-    if app.status not in ("draft", "eligibility", "pending_approval", "discovered"):
-        raise HTTPException(status_code=400, detail="Draft is not editable in current status")
+    app = await lock_application(db, application_id, org_id)
+    assert_draft_editable(app)
 
     prev: dict = {}
     if app.draft_json:
@@ -711,86 +627,16 @@ async def save_draft(
 
 @router.get("/{application_id}/approval-preview")
 async def approval_preview(application_id: str, ctx: CurrentContext, db: DbSession):
-    """Founder-facing package before approve: opportunity, eligibility, draft, docs, warnings."""
+    """Founder-facing package: frozen version when pending; mutable state otherwise."""
     org_id = ctx["organisation_id"]
     app = await get_org_application(db, application_id, org_id)
-    opp = await db.get(FundingOpportunity, app.opportunity_id)
-    # R3: application-scoped documents only
-    docs = await list_application_documents(
-        db, application_id=application_id, organisation_id=org_id
+    return await build_immutable_approval_preview(
+        db,
+        application_id=application_id,
+        organisation_id=org_id,
+        app=app,
+        safe_http_url=_safe_http_url,
     )
-    pending_tokens = list(
-        (
-            await db.execute(
-                select(ApprovalToken).where(
-                    ApprovalToken.application_id == application_id,
-                    ApprovalToken.organisation_id == org_id,
-                    ApprovalToken.status == "pending",
-                )
-            )
-        ).scalars().all()
-    )
-
-    eligibility = json.loads(app.eligibility_json) if app.eligibility_json else None
-    draft = json.loads(app.draft_json) if app.draft_json else None
-    quality = json.loads(app.quality_json) if app.quality_json else None
-
-    versions = await list_versions(db, application_id=application_id, organisation_id=org_id)
-
-    warnings: list[str] = []
-    if opp and opp.verification_status != "verified":
-        warnings.append(f"Opportunity verification_status={opp.verification_status}")
-    if quality and quality.get("approved_for_pending") is False:
-        warnings.append("Quality officer blocked pending approval")
-    if not docs:
-        warnings.append("No documents associated with this application")
-
-    return {
-        "application_id": app.id,
-        "status": app.status,
-        "opportunity": {
-            "id": opp.id if opp else None,
-            "title": opp.title if opp else None,
-            "funder": opp.funder if opp else None,
-            "verification_status": opp.verification_status if opp else None,
-            "last_checked_at": opp.last_checked_at.isoformat() if opp and opp.last_checked_at else None,
-            "source_url": _safe_http_url(opp.source_url) if opp else None,
-            "application_url": _safe_http_url(getattr(opp, "application_url", None)) if opp else None,
-        },
-        "eligibility": eligibility,
-        "draft": draft,
-        "quality": quality,
-        "documents": [
-            {
-                "id": d.id,
-                "filename": d.filename,
-                "category": d.category,
-                "content_hash": d.content_hash,
-            }
-            for d in docs
-        ],
-        "versions": [
-            {
-                "id": v.id,
-                "version_number": v.version_number,
-                "package_hash": v.package_hash,
-                "frozen_at": v.frozen_at.isoformat() if getattr(v, "frozen_at", None) else None,
-            }
-            for v in versions
-        ],
-        "warnings": warnings,
-        "pending_approvals": [
-            {
-                "token": t.token,
-                "action": t.action,
-                "expires_at": t.expires_at.isoformat() if t.expires_at else None,
-                "application_version_id": t.application_version_id,
-                "package_hash": t.package_hash,
-            }
-            for t in pending_tokens
-        ],
-        "action_being_approved": pending_tokens[0].action if pending_tokens else "external_submit",
-    }
 
 
 @router.post("/{application_id}/request-approval")
