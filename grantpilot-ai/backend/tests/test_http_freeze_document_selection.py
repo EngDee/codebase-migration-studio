@@ -1,4 +1,4 @@
-"""R2: HTTP freeze selects explicit documents and only confirmed facts from them."""
+"""R2/R3: HTTP freeze uses saved associations only; no document_ids override."""
 from __future__ import annotations
 
 import pytest
@@ -10,11 +10,13 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
 from app.models import (
     Application,
+    ApplicationDocument,
     ApplicationVersionDocument,
     ApplicationVersionFact,
     Document,
     DocumentFact,
     FundingOpportunity,
+    StartupProfile,
 )
 from tests.auth_helpers import csrf_headers, register_session
 
@@ -27,8 +29,16 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def _seed_draft_app(org_id: str) -> str:
+async def _seed_draft_app(org_id: str, user_id: str) -> str:
     async with SessionLocal() as db:
+        db.add(
+            StartupProfile(
+                organisation_id=org_id,
+                company_name="Freeze Co",
+                country="KE",
+                sector="tech",
+            )
+        )
         opp = FundingOpportunity(
             title="HTTP Freeze Grant",
             funder="Test",
@@ -44,8 +54,9 @@ async def _seed_draft_app(org_id: str) -> str:
             opportunity_id=opp.id,
             status="draft",
             eligibility_json='{"score": 1}',
-            draft_json='{"title": "D", "sections": [], "mode": "deterministic"}',
-            quality_json='{"approved_for_pending": true}',
+            draft_json=None,
+            quality_json=None,
+            created_by=user_id,
         )
         db.add(application)
         await db.commit()
@@ -60,7 +71,7 @@ async def test_http_freeze_selected_docs_and_confirmed_facts_only():
         data = await register_session(client, email="httpfreeze@example.com")
         headers = csrf_headers(data["csrf_token"])
         org_id = data["organisation_id"]
-        app_id = await _seed_draft_app(org_id)
+        app_id = await _seed_draft_app(org_id, data["user_id"])
 
         async with SessionLocal() as db:
             d1 = Document(
@@ -114,6 +125,23 @@ async def test_http_freeze_selected_docs_and_confirmed_facts_only():
                 confirmed_by=data["user_id"],
             )
             db.add_all([confirmed, unconfirmed, other_doc_confirmed])
+            # Associate only d1 and d2
+            db.add_all(
+                [
+                    ApplicationDocument(
+                        organisation_id=org_id,
+                        application_id=app_id,
+                        document_id=d1.id,
+                        role="registration",
+                    ),
+                    ApplicationDocument(
+                        organisation_id=org_id,
+                        application_id=app_id,
+                        document_id=d2.id,
+                        role="other",
+                    ),
+                ]
+            )
             await db.commit()
             await db.refresh(d1)
             await db.refresh(d2)
@@ -122,10 +150,18 @@ async def test_http_freeze_selected_docs_and_confirmed_facts_only():
             id1, id2, id3 = d1.id, d2.id, d3.id
             confirmed_id = confirmed.id
 
+        # Generate draft so fingerprint is stored
+        draft = await client.post(
+            f"/api/v1/applications/{app_id}/run-draft",
+            headers=headers,
+        )
+        assert draft.status_code == 200, draft.text
+
+        # Freeze without document_ids
         freeze = await client.post(
             f"/api/v1/applications/{app_id}/versions",
             headers=headers,
-            json={"freeze_note": "two docs", "document_ids": [id1, id2]},
+            json={"freeze_note": "two docs"},
         )
         assert freeze.status_code == 200, freeze.text
         version_id = freeze.json()["id"]
@@ -160,16 +196,16 @@ async def test_http_freeze_selected_docs_and_confirmed_facts_only():
 
 
 @pytest.mark.asyncio
-async def test_http_freeze_rejects_unknown_document_id():
+async def test_http_freeze_rejects_document_ids_override():
     transport = ASGITransport(app=fastapi_app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         data = await register_session(client, email="org1final@example.com")
         headers = csrf_headers(data["csrf_token"])
-        app_id = await _seed_draft_app(data["organisation_id"])
+        app_id = await _seed_draft_app(data["organisation_id"], data["user_id"])
 
         freeze = await client.post(
             f"/api/v1/applications/{app_id}/versions",
             headers=headers,
             json={"document_ids": ["00000000-0000-0000-0000-000000000099"]},
         )
-        assert freeze.status_code == 400, freeze.text
+        assert freeze.status_code == 422, freeze.text
