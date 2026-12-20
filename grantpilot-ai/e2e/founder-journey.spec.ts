@@ -8,7 +8,6 @@ const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_U
   /\/$/,
   "",
 );
-const PAGE_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:5173").replace(/\/$/, "");
 
 type ApiNote = { method: string; url: string; status: number };
 
@@ -235,20 +234,30 @@ test.describe("Founder journey", () => {
     expect(approvalJson.application_version_id).toBe(freezeJson.id);
     expect(approvalJson.package_hash).toBe(freezeJson.package_hash);
 
+    // Version binding panel + frozen identity
     await expect(page.getByTestId("version-binding-panel")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId("frozen-version-id")).toContainText(freezeJson.id);
     await expect(page.getByTestId("frozen-package-hash")).toContainText(freezeJson.package_hash);
 
-    await expect(page.getByTestId("approval-preview").or(page.getByTestId("approval-actions"))).toBeVisible({
-      timeout: 20_000,
-    });
-    if (!(await page.getByTestId("approval-preview").isVisible().catch(() => false))) {
-      await page.getByRole("button", { name: /Open approval package/i }).click();
-    }
+    // R1: independent locators — no ambiguous .or()
+    await expect(page.getByTestId("approval-actions")).toBeVisible({ timeout: 15_000 });
+    // requestApproval() loads preview automatically after a successful request
     await expect(page.getByTestId("approval-preview")).toBeVisible({ timeout: 15_000 });
+
+    // R2/R3: pending is not approved
+    await expect(page.getByTestId("pending-approval-status")).toBeVisible();
+    await expect(page.getByTestId("pending-approval-status")).toContainText(/pending/i);
+    await expect(page.getByTestId("approved-version-id")).toHaveCount(0);
+    await expect(page.getByTestId("external-submit")).toBeDisabled();
+    await expect(page.getByTestId("approve-application")).toBeEnabled();
 
     await page.getByTestId("approve-application").click();
     await expect(page.getByText(/Approval approved/i)).toBeVisible({ timeout: 15_000 });
+
+    // After decide(approved): approved binding present; submit enabled
+    await expect(page.getByTestId("approved-version-id")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("approved-version-id")).toContainText(freezeJson.id);
+    await expect(page.getByTestId("external-submit")).toBeEnabled();
 
     await page.getByTestId("submission-reference").fill("GRANT-E2E-REF-42");
     const submitWait = page.waitForResponse(

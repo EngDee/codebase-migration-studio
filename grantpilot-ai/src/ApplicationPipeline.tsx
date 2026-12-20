@@ -58,8 +58,14 @@ export function ApplicationPipeline({
   const [frozenVersionNumber, setFrozenVersionNumber] = useState<number | null>(null);
   const [manifestVerify, setManifestVerify] = useState<ManifestVerifyResult | null>(null);
   const [objectVerify, setObjectVerify] = useState<ObjectVerifyResult | null>(null);
+  // Approved binding is set ONLY after decide("approved") — never on request-approval.
   const [approvedVersionId, setApprovedVersionId] = useState<string | null>(null);
   const [approvedPackageHash, setApprovedPackageHash] = useState<string | null>(null);
+
+  const hasPendingApproval = Boolean(
+    approvalToken.trim() || (preview?.pending_approvals && preview.pending_approvals.length > 0),
+  );
+  const hasApprovedBinding = Boolean(approvedVersionId && approvedPackageHash);
 
   function clearVersionState() {
     setFrozenVersionId(null);
@@ -68,7 +74,7 @@ export function ApplicationPipeline({
     setManifestVerify(null);
     setObjectVerify(null);
     setApprovalToken("");
-    // Keep approved binding until a new freeze replaces the package being submitted
+    setPreview(null);
   }
 
   function invalidateOnEdit() {
@@ -211,6 +217,7 @@ export function ApplicationPipeline({
   /**
    * Stage 2A sequence:
    * freeze → verify-hash → verify-objects → request-approval with exact binding.
+   * Pending approval is NOT approved — do not set approvedVersionId here.
    */
   async function requestApproval() {
     if (!active) return;
@@ -227,7 +234,7 @@ export function ApplicationPipeline({
       setFrozenVersionId(version.id);
       setFrozenPackageHash(version.package_hash);
       setFrozenVersionNumber(version.version_number);
-      // New freeze invalidates prior approval binding for submit
+      // New freeze invalidates any prior approved binding
       setApprovedVersionId(null);
       setApprovedPackageHash(null);
 
@@ -255,16 +262,15 @@ export function ApplicationPipeline({
         application_version_id: version.id,
         package_hash: version.package_hash,
       });
+      // Retain pending token + frozen binding only. Approved state stays null until decide(approved).
       setApprovalToken(res.token);
-      setApprovedVersionId(res.application_version_id || version.id);
-      setApprovedPackageHash(res.package_hash || version.package_hash);
 
       const prev = await api.approvalPreview(res.application_id);
       setPreview(prev);
       await load();
       setActiveId(res.application_id);
       onNotice(
-        `Approval requested for version v${version.version_number} · hash ${version.package_hash.slice(0, 12)}…`,
+        `Approval requested (pending) for version v${version.version_number} · hash ${version.package_hash.slice(0, 12)}…`,
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Approval request failed");
@@ -320,6 +326,7 @@ export function ApplicationPipeline({
           null;
         setApprovedVersionId(vid);
         setApprovedPackageHash(ph);
+        setApprovalToken("");
         onNotice(
           `Approval approved · application ${res.application_status}` +
             (vid ? ` · version ${vid.slice(0, 8)}` : ""),
@@ -327,6 +334,7 @@ export function ApplicationPipeline({
       } else {
         setApprovedVersionId(null);
         setApprovedPackageHash(null);
+        setApprovalToken("");
         onNotice(`Approval rejected · application ${res.application_status}`);
       }
       await load();
@@ -341,9 +349,8 @@ export function ApplicationPipeline({
 
   async function externalSubmit() {
     if (!active) return;
-    const versionId = approvedVersionId || frozenVersionId;
-    const packageHash = approvedPackageHash || frozenPackageHash;
-    if (!versionId || !packageHash) {
+    // Frontend requires confirmed approved binding — never fall back to frozen-only pending state.
+    if (!approvedVersionId || !approvedPackageHash) {
       setError(
         "No approved version binding — freeze, verify, request approval, and approve before recording submission",
       );
@@ -353,8 +360,8 @@ export function ApplicationPipeline({
     setError(null);
     try {
       const res = await api.externalSubmitApplication(active.id, {
-        application_version_id: versionId,
-        package_hash: packageHash,
+        application_version_id: approvedVersionId,
+        package_hash: approvedPackageHash,
         note: "Human-led portal submit recorded",
         submission_reference: submissionRef.trim() || undefined,
       });
@@ -564,7 +571,12 @@ export function ApplicationPipeline({
                   <b>{objectVerify.all_match ? "all match" : "FAILED"}</b>
                 </p>
               )}
-              {approvedVersionId && (
+              {hasPendingApproval && !hasApprovedBinding && (
+                <p style={{ fontSize: 12 }} data-testid="pending-approval-status">
+                  Approval status: <b>pending</b> — founder decision required before submit
+                </p>
+              )}
+              {hasApprovedBinding && (
                 <p style={{ fontSize: 12 }} data-testid="approved-version-id">
                   Approved for submit: <code>{approvedVersionId}</code>
                 </p>
@@ -634,7 +646,7 @@ export function ApplicationPipeline({
                 <p style={{ fontSize: 12, marginTop: 8 }}>Overall gaps: {draft?.gaps_summary?.join("; ")}</p>
               )}
               <div className="form-actions">
-                <span>Edits after freeze require a new freeze and approval</span>
+                <span>Section-level edits are audited</span>
                 <button
                   className="primary-button"
                   type="button"
@@ -678,7 +690,9 @@ export function ApplicationPipeline({
                   ? ` · last checked ${preview.opportunity.last_checked_at}`
                   : ""}
               </p>
-              <p style={{ fontSize: 12 }}>Action: <b>{preview.action_being_approved}</b></p>
+              <p style={{ fontSize: 12 }}>
+                Action: <b>{preview.action_being_approved}</b>
+              </p>
               {preview.pending_approvals[0]?.application_version_id && (
                 <p style={{ fontSize: 12 }}>
                   Bound version: <code>{preview.pending_approvals[0].application_version_id}</code>
@@ -715,7 +729,7 @@ export function ApplicationPipeline({
               <button
                 className="primary-button"
                 type="button"
-                disabled={busy}
+                disabled={busy || !hasPendingApproval}
                 data-testid="approve-application"
                 onClick={() => void decide("approved")}
               >
@@ -724,7 +738,8 @@ export function ApplicationPipeline({
               <button
                 className="secondary-button"
                 type="button"
-                disabled={busy}
+                disabled={busy || !hasPendingApproval}
+                data-testid="reject-application"
                 onClick={() => void decide("rejected")}
               >
                 Reject
@@ -743,7 +758,7 @@ export function ApplicationPipeline({
               <button
                 className="primary-button"
                 type="button"
-                disabled={busy}
+                disabled={busy || !hasApprovedBinding}
                 data-testid="external-submit"
                 onClick={() => void externalSubmit()}
               >
