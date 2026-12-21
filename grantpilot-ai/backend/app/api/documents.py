@@ -7,8 +7,10 @@ from sqlalchemy import select
 
 from app import storage as storage_service
 from app.deps import CurrentContext, DbSession, write_audit
-from app.models import Document, DocumentFact
+from app.models import Application, ApplicationDocument, Document, DocumentFact
+from app.rbac import require_role
 from app.schemas import DocumentFactOut, DocumentOut
+from app.services.application_versions import lock_application
 from app.services.document_facts import EXTRACTOR_VERSION, extract_facts_from_bytes
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
@@ -45,6 +47,7 @@ async def upload_document(
     file: UploadFile = File(...),
     category: str = Form("other"),
 ):
+    require_role(ctx, "document_upload")
     org_id = ctx["organisation_id"]
     meta = await storage_service.save_upload(org_id, file, category=category)
     doc = Document(
@@ -95,6 +98,7 @@ async def download_document(document_id: str, ctx: CurrentContext, db: DbSession
 @router.post("/{document_id}/extract", response_model=list[DocumentFactOut])
 async def extract_document_facts(document_id: str, ctx: CurrentContext, db: DbSession):
     """Run text-layer extraction; store pending facts for founder review."""
+    require_role(ctx, "document_upload")
     org_id = ctx["organisation_id"]
     doc = await db.get(Document, document_id)
     if not doc or doc.organisation_id != org_id:
@@ -170,11 +174,41 @@ async def list_document_facts(document_id: str, ctx: CurrentContext, db: DbSessi
 async def confirm_document_fact(
     fact_id: str, body: ConfirmFactBody, ctx: CurrentContext, db: DbSession
 ):
-    """Founder confirms or rejects an extracted fact (required for important keys)."""
+    """Founder confirms or rejects an extracted fact (required for important keys).
+
+    S2A-FI-01: documents may be associated with multiple applications. Lock every
+    associated application row and refuse mutation when any is non-mutable so a
+    concurrent freeze cannot capture an inconsistent fact state.
+    """
+    require_role(ctx, "evidence_confirm")
     org_id = ctx["organisation_id"]
     fact = await db.get(DocumentFact, fact_id)
     if not fact or fact.organisation_id != org_id:
         raise HTTPException(status_code=404, detail="Not found")
+
+    # Applications that currently include this document as evidence
+    app_ids = list(
+        (
+            await db.execute(
+                select(ApplicationDocument.application_id).where(
+                    ApplicationDocument.document_id == fact.document_id,
+                    ApplicationDocument.organisation_id == org_id,
+                )
+            )
+        ).scalars().all()
+    )
+    # Deterministic lock order to avoid deadlocks across concurrent confirmations
+    for app_id in sorted(set(app_ids)):
+        app = await lock_application(db, app_id, org_id)
+        if app.status in ("pending_approval", "approved", "submitted"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot change fact confirmation while application {app_id} "
+                    f"status is {app.status}; reject pending approval or return to draft first"
+                ),
+            )
+
     fact.status = body.status
     fact.confirmed_by = ctx["user_id"]
     fact.confirmed_at = datetime.now(timezone.utc)
