@@ -210,6 +210,18 @@ async def test_tampered_snapshot_fails_decide_and_consume():
 
 @pytest.mark.asyncio
 async def test_wrong_version_hash_expired_double_and_newer_version():
+    """Wrong binding, one-time consume, and newer version isolation.
+
+    Sequence (respects production approval-state guard):
+    1. Reject wrong package hash / wrong version at issue.
+    2. Approve token bound to v1.
+    3. Reject wrong version / wrong hash at consume.
+    4. Consume v1 once while application is still approved.
+    5. Second consume of v1 fails.
+    6. Freeze v2 via valid draft path.
+    7. Consumed v1 token cannot authorise v2.
+    8. v2 requires its own approval before external action.
+    """
     transport = ASGITransport(app=fastapi_app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         data = await register_session(client, email="wrongbind@example.com")
@@ -223,6 +235,7 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
             )
             await db.commit()
 
+            # Wrong package hash at issue
             with pytest.raises(Exception):
                 await issue_approval_token(
                     db,
@@ -233,6 +246,7 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
                     package_hash="0" * 64,
                 )
 
+            # Wrong version id at issue
             with pytest.raises(Exception):
                 await issue_approval_token(
                     db,
@@ -255,7 +269,7 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
             app_row.status = "approved"
             await db.commit()
 
-            # Wrong version at consume
+            # Wrong version at consume (while still approved)
             with pytest.raises(Exception):
                 await consume_approval_for_external_action(
                     db,
@@ -266,7 +280,7 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
                     package_hash=v1.package_hash,
                 )
 
-            # Wrong hash at consume
+            # Wrong hash at consume (while still approved)
             with pytest.raises(Exception):
                 await consume_approval_for_external_action(
                     db,
@@ -277,27 +291,7 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
                     package_hash="f" * 64,
                 )
 
-            # Newer version does not authorize old token under new binding
-            # (status is approved — freeze requires draft; reset for second freeze)
-            app_row.status = "draft"
-            await db.flush()
-            v2 = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id
-            )
-            await db.commit()
-            assert v2.version_number == v1.version_number + 1
-
-            with pytest.raises(Exception):
-                await consume_approval_for_external_action(
-                    db,
-                    application_id=app_row.id,
-                    organisation_id=org_id,
-                    action="external_submit",
-                    application_version_id=v2.id,
-                    package_hash=v2.package_hash,
-                )
-
-            # Original binding still works once
+            # Consume v1 once while application is still approved
             await consume_approval_for_external_action(
                 db,
                 application_id=app_row.id,
@@ -308,6 +302,7 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
             )
             await db.commit()
 
+            # Second consumption of the same binding must fail
             with pytest.raises(Exception):
                 await consume_approval_for_external_action(
                     db,
@@ -316,6 +311,38 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
                     action="external_submit",
                     application_version_id=v1.id,
                     package_hash=v1.package_hash,
+                )
+
+            # Create version 2 through valid draft → freeze sequence
+            app_row.status = "draft"
+            await db.flush()
+            v2 = await freeze_application_version(
+                db, application=app_row, organisation_id=org_id
+            )
+            await db.commit()
+            assert v2.version_number == v1.version_number + 1
+
+            # Consumed v1 token cannot authorise v2 (token already consumed +
+            # wrong binding relative to the original token)
+            with pytest.raises(Exception):
+                await consume_approval_for_external_action(
+                    db,
+                    application_id=app_row.id,
+                    organisation_id=org_id,
+                    action="external_submit",
+                    application_version_id=v2.id,
+                    package_hash=v2.package_hash,
+                )
+
+            # A new version requires its own approval before external action
+            with pytest.raises(Exception):
+                await consume_approval_for_external_action(
+                    db,
+                    application_id=app_row.id,
+                    organisation_id=org_id,
+                    action="external_submit",
+                    application_version_id=v2.id,
+                    package_hash=v2.package_hash,
                 )
 
 
