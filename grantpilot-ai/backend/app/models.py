@@ -1,7 +1,19 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -358,11 +370,21 @@ class ApplicationVersionFact(Base):
             ["application_versions.id", "application_versions.organisation_id"],
             name="fk_avf_version_org",
         ),
-        # R2: document_id + organisation_id must match documents when document_id is set
         ForeignKeyConstraint(
             ["document_id", "organisation_id"],
             ["documents.id", "documents.organisation_id"],
             name="fk_avf_document_org",
+        ),
+        # R2/0023: live fact link must match document + organisation
+        ForeignKeyConstraint(
+            ["document_fact_id", "document_id", "organisation_id"],
+            ["document_facts.id", "document_facts.document_id", "document_facts.organisation_id"],
+            name="fk_avf_document_fact_doc_org",
+        ),
+        CheckConstraint(
+            "(document_fact_id IS NULL AND document_id IS NULL) "
+            "OR (document_fact_id IS NOT NULL AND document_id IS NOT NULL)",
+            name="ck_avf_fact_provenance_nullability",
         ),
     )
 
@@ -391,10 +413,13 @@ class ApprovalToken(Base):
             ["applications.id", "applications.organisation_id"],
             name="fk_approval_tokens_app_org",
         ),
-        # R1: version binding must match the same application + organisation
         ForeignKeyConstraint(
             ["application_version_id", "application_id", "organisation_id"],
-            ["application_versions.id", "application_versions.application_id", "application_versions.organisation_id"],
+            [
+                "application_versions.id",
+                "application_versions.application_id",
+                "application_versions.organisation_id",
+            ],
             name="fk_approval_tokens_version_app_org",
         ),
     )
