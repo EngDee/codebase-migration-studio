@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   type ObjectVerifyResult,
   type Opportunity,
 } from "./api";
+import { useAppDocuments } from "./useAppDocuments";
 
 const STEPS = ["discovered", "eligibility", "draft", "pending_approval", "approved", "submitted"] as const;
 
@@ -63,10 +64,8 @@ export function ApplicationPipeline({
   const [approvedVersionId, setApprovedVersionId] = useState<string | null>(null);
   const [approvedPackageHash, setApprovedPackageHash] = useState<string | null>(null);
 
-  // R3: application-scoped evidence selection
+  // R3: organisation inventory (not application-scoped)
   const [orgDocuments, setOrgDocuments] = useState<DocumentMeta[]>([]);
-  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
-  const [appDocuments, setAppDocuments] = useState<DocumentMeta[]>([]);
 
   const hasPendingApproval = Boolean(
     approvalToken.trim() || (preview?.pending_approvals && preview.pending_approvals.length > 0),
@@ -94,17 +93,6 @@ export function ApplicationPipeline({
     setApprovedPackageHash(null);
     setPreview(null);
   }
-
-  const loadAppDocuments = useCallback(async (applicationId: string) => {
-    try {
-      const docs = await api.listApplicationDocuments(applicationId);
-      setAppDocuments(docs);
-      setSelectedDocIds(docs.map((d) => d.id));
-    } catch {
-      setAppDocuments([]);
-      setSelectedDocIds([]);
-    }
-  }, []);
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -134,14 +122,18 @@ export function ApplicationPipeline({
 
   const active = apps.find((a) => a.id === activeId) || apps[0] || null;
 
-  useEffect(() => {
-    if (active?.id) {
-      void loadAppDocuments(active.id);
-    } else {
-      setAppDocuments([]);
-      setSelectedDocIds([]);
-    }
-  }, [active?.id, loadAppDocuments]);
+  // S2A-FI-07: generation-guarded application evidence load
+  const {
+    appDocuments,
+    setAppDocuments,
+    selectedDocIds,
+    setSelectedDocIds,
+    clearEvidenceState,
+  } = useAppDocuments(active?.id);
+
+  // Keep a stable ref so Strict Mode double-mount does not leak stale writes via closures
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = active?.id ?? null;
 
   useEffect(() => {
     if (!active?.draft_json) {
@@ -181,8 +173,7 @@ export function ApplicationPipeline({
       clearVersionState();
       setApprovedVersionId(null);
       setApprovedPackageHash(null);
-      setAppDocuments([]);
-      setSelectedDocIds([]);
+      clearEvidenceState();
       onNotice("Application created — select evidence, then run eligibility");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Create failed");
@@ -198,6 +189,7 @@ export function ApplicationPipeline({
     try {
       const docs = await api.setApplicationDocuments(active.id, selectedDocIds);
       setAppDocuments(docs);
+      setSelectedDocIds(docs.map((d) => d.id));
       invalidateOnEdit();
       onNotice(
         docs.length
@@ -278,6 +270,7 @@ export function ApplicationPipeline({
     try {
       const appDocs = await api.listApplicationDocuments(active.id);
       setAppDocuments(appDocs);
+      setSelectedDocIds(appDocs.map((d) => d.id));
       if (!appDocs.length) {
         setError(
           "No documents associated with this application. Select and save evidence before freeze.",
@@ -557,14 +550,14 @@ export function ApplicationPipeline({
             <button
               key={a.id}
               type="button"
+              data-testid={`select-application-${a.id}`}
               className={a.id === (active?.id || "") ? "primary-button" : "secondary-button"}
               onClick={() => {
                 setActiveId(a.id);
                 clearVersionState();
                 setApprovedVersionId(null);
                 setApprovedPackageHash(null);
-                setAppDocuments([]);
-                setSelectedDocIds([]);
+                clearEvidenceState();
               }}
             >
               {a.status} · {a.id.slice(0, 8)}
