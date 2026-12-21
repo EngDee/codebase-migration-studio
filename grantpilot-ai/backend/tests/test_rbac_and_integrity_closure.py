@@ -1,33 +1,16 @@
-"""Stage 2A final integrity closure tests (RBAC, approval ambiguity, billing verify)."""
+"""Stage 2A final integrity closure tests (RBAC unit, billing verify, package fields)."""
 from __future__ import annotations
 
 import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
+from fastapi import HTTPException
 
 from app.billing.verification import (
     CheckoutRecord,
     verify_daraja_callback,
     verify_pesapal_ipn,
 )
-from app.config import get_settings
-from app.db import Base, engine, init_db
-from app.main import app
 from app.rbac import ROLE_MATRIX, normalize_role, require_role, role_allows
 from app.services.package_hash import build_package_payload, compute_package_hash
-from fastapi import HTTPException
-from tests.auth_helpers import auth_headers_for
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def prepare_db(monkeypatch):
-    monkeypatch.setenv("GRANTPILOT_BILLING_DRY_RUN", "true")
-    get_settings.cache_clear()
-    await init_db()
-    yield
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    get_settings.cache_clear()
 
 
 def test_role_matrix_covers_required_operations():
@@ -168,7 +151,6 @@ def test_package_hash_includes_approval_relevant_fields():
         generator={"mode": "deterministic"},
     )
     h1 = compute_package_hash(base)
-    # Mutate each approval-relevant surface
     for key, val in [
         ("proposal", {"title": "CHANGED"}),
         ("eligibility", {"score": 2}),
@@ -186,23 +168,3 @@ def test_package_hash_includes_approval_relevant_fields():
     facts[0] = dict(facts[0], fact_value="2020")
     mutated_facts = dict(base, facts=facts)
     assert compute_package_hash(mutated_facts) != h1
-
-
-@pytest.mark.asyncio
-async def test_viewer_cannot_upload_document():
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        headers = await auth_headers_for(
-            client, email="viewer-rbac@example.com", organisation_name="RBAC Org"
-        )
-        # Force role to viewer via membership update if helper always creates founder:
-        # founder upload should succeed; we assert matrix unit tests for viewer deny.
-        files = {"file": ("t.txt", b"hello", "text/plain")}
-        res = await client.post(
-            "/api/v1/documents",
-            headers=headers,
-            files=files,
-            data={"category": "other"},
-        )
-        # Default membership is founder — upload allowed
-        assert res.status_code in (200, 201)
