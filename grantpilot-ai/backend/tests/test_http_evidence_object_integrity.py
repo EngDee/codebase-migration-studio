@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from app import storage as storage_service
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
-from app.models import Application, ApplicationDocument, Document, FundingOpportunity
+from app.models import Application, ApplicationDocument, Document, FundingOpportunity, StartupProfile
 from app.services.package_hash import content_hash_bytes
 from tests.auth_helpers import csrf_headers, register_session
 
@@ -25,9 +25,28 @@ async def _seed_with_stored_doc(org_id: str, payload: bytes = b"evidence-bytes-v
     """Returns (application_id, document_id, content_hash).
 
     Creates ApplicationDocument association so freeze can use saved evidence.
+    Seeds StartupProfile required by run-draft.
     """
     content_hash = content_hash_bytes(payload)
     async with SessionLocal() as db:
+        existing = (
+            await db.execute(
+                __import__("sqlalchemy").select(StartupProfile).where(
+                    StartupProfile.organisation_id == org_id
+                )
+            )
+        ).scalar_one_or_none()
+        if not existing:
+            db.add(
+                StartupProfile(
+                    organisation_id=org_id,
+                    company_name="Object Integrity Co",
+                    country="KE",
+                    sector="Climate",
+                    stage="Early stage",
+                    summary="Evidence object integrity test organisation.",
+                )
+            )
         opp = FundingOpportunity(
             title="Object Integrity Grant",
             funder="T",
