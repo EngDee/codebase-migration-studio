@@ -122,8 +122,135 @@ jobs:
           conn.close()
           print("roles ready")
           PY
-      - name: Alembic upgrade (superuser)
-        run: alembic upgrade head
+      - name: Populated migration rehearsal (0022 then seed then 0023)
+        run: |
+          set -euo pipefail
+          alembic upgrade 20261220_0022
+          python - <<'PY'
+          import uuid
+          import psycopg
+
+          conn = psycopg.connect(
+              "postgresql://grantpilot:grantpilot@localhost:5432/grantpilot",
+              autocommit=True,
+          )
+          org = str(uuid.uuid4())
+          opp = str(uuid.uuid4())
+          app = str(uuid.uuid4())
+          ver = str(uuid.uuid4())
+          doc = str(uuid.uuid4())
+          fact = str(uuid.uuid4())
+          avf = str(uuid.uuid4())
+          with conn.cursor() as cur:
+              cur.execute(
+                  "INSERT INTO organisations (id, name) VALUES (%s, %s)",
+                  (org, "Populated Mig Org"),
+              )
+              cur.execute(
+                  """
+                  INSERT INTO funding_opportunities
+                    (id, title, opportunity_type, verification_status, status, record_type)
+                  VALUES (%s, 'Populated', 'grant', 'verified', 'active', 'open_call')
+                  """,
+                  (opp,),
+              )
+              cur.execute(
+                  """
+                  INSERT INTO applications (id, organisation_id, opportunity_id, status)
+                  VALUES (%s, %s, %s, 'draft')
+                  """,
+                  (app, org, opp),
+              )
+              cur.execute(
+                  """
+                  INSERT INTO application_versions
+                    (id, organisation_id, application_id, version_number, status, package_hash)
+                  VALUES (%s, %s, %s, 1, 'frozen', %s)
+                  """,
+                  (ver, org, app, "a" * 64),
+              )
+              cur.execute(
+                  """
+                  INSERT INTO documents
+                    (id, organisation_id, filename, category, size_bytes, storage_key, content_hash)
+                  VALUES (%s, %s, 'p.pdf', 'other', 1, %s, %s)
+                  """,
+                  (doc, org, f"{org}/p.pdf", "b" * 64),
+              )
+              cur.execute(
+                  """
+                  INSERT INTO document_facts
+                    (id, organisation_id, document_id, fact_key, fact_value, status)
+                  VALUES (%s, %s, %s, 'reg', 'R-POP', 'confirmed')
+                  """,
+                  (fact, org, doc),
+              )
+              cur.execute(
+                  """
+                  INSERT INTO application_version_facts
+                    (id, organisation_id, version_id, document_fact_id, document_id,
+                     fact_key, fact_value, content_hash)
+                  VALUES (%s, %s, %s, %s, %s, 'reg', 'R-POP', %s)
+                  """,
+                  (avf, org, ver, fact, doc, "b" * 64),
+              )
+              # Persist ids for post-upgrade verification
+              cur.execute(
+                  "CREATE TABLE IF NOT EXISTS _ci_mig_rehearsal "
+                  "(k text PRIMARY KEY, v text NOT NULL)"
+              )
+              for k, v in (
+                  ("org", org),
+                  ("fact", fact),
+                  ("avf", avf),
+                  ("doc", doc),
+                  ("ver", ver),
+              ):
+                  cur.execute(
+                      "INSERT INTO _ci_mig_rehearsal (k, v) VALUES (%s, %s) "
+                      "ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v",
+                      (k, v),
+                  )
+          conn.close()
+          print("seeded populated data at 20261220_0022")
+          PY
+          alembic upgrade head
+          python - <<'PY'
+          import psycopg
+
+          conn = psycopg.connect(
+              "postgresql://grantpilot:grantpilot@localhost:5432/grantpilot",
+              autocommit=True,
+          )
+          with conn.cursor() as cur:
+              cur.execute("SELECT version_num FROM alembic_version")
+              rev = cur.fetchone()[0]
+              assert rev == "20261220_0023", rev
+
+              for name in (
+                  "uq_document_facts_id_doc_org",
+                  "ck_avf_fact_provenance_nullability",
+                  "fk_avf_document_fact_doc_org",
+              ):
+                  cur.execute(
+                      "SELECT 1 FROM pg_constraint WHERE conname = %s", (name,)
+                  )
+                  assert cur.fetchone(), f"missing {name}"
+
+              cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'fact'")
+              fact = cur.fetchone()[0]
+              cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'avf'")
+              avf = cur.fetchone()[0]
+              cur.execute("SELECT fact_value FROM document_facts WHERE id = %s", (fact,))
+              assert cur.fetchone()[0] == "R-POP"
+              cur.execute(
+                  "SELECT fact_value FROM application_version_facts WHERE id = %s",
+                  (avf,),
+              )
+              assert cur.fetchone()[0] == "R-POP"
+              print("populated migration rehearsal OK: revision=20261220_0023 constraints+rows intact")
+          conn.close()
+          PY
       - name: Grant table privileges to app and worker roles
         run: |
           python - <<'PY'
