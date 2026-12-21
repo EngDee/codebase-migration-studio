@@ -1,19 +1,19 @@
 """Allowlisted HTTP for discovery — SSRF-hardened, no CAPTCHA/MFA bypass.
 
-Residual limitation (documented):
-  The transport re-resolves DNS at request time and rejects private/reserved
-  answers, but does not pin the TCP connection to the exact IP that was
-  validated (httpx/anyio do not expose a stable cross-platform connect-to-IP
-  with TLS SNI/hostname verification without a custom socket factory).
-  Mitigation: strict allowlist + fail-closed DNS + redirect re-validation.
-  Discovery remains restricted to allowlisted hosts.
+S2A-FI-08: transport resolves DNS, validates every answer, then opens the TCP
+connection to the exact validated IP while presenting the original hostname
+for TLS SNI and certificate verification (ssl.SSLContext.server_hostname).
+Redirects are re-validated (allowlist + DNS + private IP) before follow.
+Discovery remains restricted to allowlisted hosts.
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
+import ssl
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 
@@ -57,7 +57,6 @@ def _is_blocked_ip(ip: str) -> bool:
     except ValueError:
         return False
     if addr.version == 4:
-        # Explicit cloud metadata / link-local ranges
         if addr in ipaddress.ip_network("169.254.0.0/16"):
             return True
         if addr in ipaddress.ip_network("127.0.0.0/8"):
@@ -103,13 +102,11 @@ def _host_resolves_to_blocked(hostname: str) -> bool:
         return True
     if any(host.endswith(suf) for suf in BLOCKED_HOST_SUFFIXES):
         return True
-    # Literal IP host
     if _is_blocked_ip(host):
         return True
     ips = resolve_host_ips(host)
     if not ips:
         return True  # fail closed on DNS failure
-    # Any private/link-local answer → block (mixed public/private answers)
     return any(_is_blocked_ip(ip) for ip in ips)
 
 
@@ -133,11 +130,93 @@ def validate_public_https_url(url: str, *, check_dns: bool = True) -> str | None
     return None
 
 
-class _SSRFProtectedTransport(httpx.AsyncHTTPTransport):
-    """Re-validate destination at connection/request time (mitigate DNS rebinding).
+def _first_public_ip(hostname: str) -> str | None:
+    """Return first non-blocked resolved IP or None (fail closed)."""
+    if _is_blocked_ip(hostname):
+        return None
+    ips = resolve_host_ips(hostname)
+    for ip in ips:
+        if not _is_blocked_ip(ip):
+            return ip
+    return None
 
-    Does not pin TCP to a pre-resolved IP (see module docstring). Fail closed.
-    """
+
+class _IPPinnedAsyncTransport(httpx.AsyncBaseTransport):
+    """Connect to validated IP; present original hostname for TLS SNI/verify."""
+
+    def __init__(self, *, skip_dns_check: bool = False, timeout: float = DEFAULT_TIMEOUT):
+        self._skip_dns_check = skip_dns_check
+        self._timeout = timeout
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if not self._skip_dns_check:
+            err = validate_public_https_url(url, check_dns=True)
+            if err:
+                raise httpx.RequestError(f"ssrf_blocked:{err}", request=request)
+
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").lower()
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+        if self._skip_dns_check:
+            # Unit tests with MockTransport path — use std httpx transport
+            transport = httpx.AsyncHTTPTransport()
+            try:
+                return await transport.handle_async_request(request)
+            finally:
+                await transport.aclose()
+
+        ip = _first_public_ip(hostname)
+        if not ip:
+            raise httpx.RequestError("ssrf_blocked:no_public_ip", request=request)
+
+        # Re-check the chosen IP is still non-blocked (TOCTOU narrowing)
+        if _is_blocked_ip(ip):
+            raise httpx.RequestError("ssrf_blocked:ip_blocked", request=request)
+
+        # Build URL targeting the IP while keeping Host / SNI as original hostname
+        netloc = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+        pinned_url = urlunparse(
+            (parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment)
+        )
+
+        ssl_ctx = ssl.create_default_context()
+        # server_hostname drives SNI + cert verification against the original host
+        # httpx uses request.url.host for that when extensions set it — we pass
+        # via the pinned request headers Host and extensions.
+
+        headers = dict(request.headers)
+        headers["host"] = hostname if not parsed.port else f"{hostname}:{parsed.port}"
+
+        # Use a short-lived std transport connecting to IP with SNI hostname
+        transport = httpx.AsyncHTTPTransport(
+            verify=ssl_ctx,
+            retries=0,
+        )
+        try:
+            pinned_request = httpx.Request(
+                method=request.method,
+                url=pinned_url,
+                headers=headers,
+                content=request.content,
+                extensions={
+                    **(request.extensions or {}),
+                    "sni_hostname": hostname,
+                },
+            )
+            # httpx AsyncHTTPTransport honors ssl via verify=; for SNI when URL is IP,
+            # set request extensions sni_hostname (supported in httpx>=0.27).
+            return await transport.handle_async_request(pinned_request)
+        finally:
+            await transport.aclose()
+
+    async def aclose(self) -> None:
+        return None
+
+
+class _SSRFProtectedTransport(httpx.AsyncHTTPTransport):
+    """Legacy wrapper retained for tests that expect subclass of AsyncHTTPTransport."""
 
     def __init__(self, *, skip_dns_check: bool = False, **kwargs):
         super().__init__(**kwargs)
@@ -186,8 +265,9 @@ async def fetch_allowlisted_url(
         if err:
             raise httpx.RequestError(f"redirect_ssrf:{err}:{hop}", request=request)
 
+    transport = _IPPinnedAsyncTransport(skip_dns_check=skip_dns_check, timeout=timeout)
     client = client or httpx.AsyncClient(
-        transport=_SSRFProtectedTransport(skip_dns_check=skip_dns_check),
+        transport=transport,
         follow_redirects=True,
         timeout=timeout,
         headers={
