@@ -3,6 +3,7 @@
 Founder notification emails (approval request / decision) are intentional and
 must not be confused with funder communications in outbox assertions.
 """
+import io
 import os
 
 import pytest
@@ -56,6 +57,29 @@ async def prepare_db():
     clear_dry_run_outbox()
 
 
+async def _upload_and_associate(
+    client: AsyncClient, headers: dict[str, str], app_id: str
+) -> str:
+    files = {
+        "file": ("mail-evidence.pdf", io.BytesIO(b"%PDF-1.4 mail evidence"), "application/pdf")
+    }
+    up = await client.post(
+        "/api/v1/documents",
+        headers=headers,
+        files=files,
+        data={"category": "registration"},
+    )
+    assert up.status_code == 200, up.text
+    doc_id = up.json()["id"]
+    assoc = await client.put(
+        f"/api/v1/applications/{app_id}/documents",
+        headers=headers,
+        json={"document_ids": [doc_id]},
+    )
+    assert assoc.status_code == 200, assoc.text
+    return doc_id
+
+
 async def _freeze_and_bind(
     client: AsyncClient,
     headers: dict[str, str],
@@ -64,7 +88,7 @@ async def _freeze_and_bind(
     freeze = await client.post(
         f"/api/v1/applications/{app_id}/versions",
         headers=headers,
-        json={"freeze_note": "approval package", "document_ids": []},
+        json={"freeze_note": "approval package"},
     )
     assert freeze.status_code == 200, freeze.text
     body = freeze.json()
@@ -98,6 +122,7 @@ async def _setup_approved_app(
         json={"opportunity_id": "opp-mail-1"},
     )
     app_id = created.json()["id"]
+    await _upload_and_associate(client, headers, app_id)
     await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
     await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
 
