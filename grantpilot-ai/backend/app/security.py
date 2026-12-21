@@ -71,6 +71,10 @@ async def get_current_context(
 
     request.state.auth_session_id = vs.session.id
     request.state.raw_session_token = raw
+    # Exposed for RbacGateMiddleware and route helpers
+    request.state.org_role = vs.role
+    request.state.organisation_id = vs.session.organisation_id
+    request.state.user_id = vs.user.id
 
     return {
         "user_id": vs.user.id,
