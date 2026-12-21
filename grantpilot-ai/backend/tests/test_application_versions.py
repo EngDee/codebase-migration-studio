@@ -4,10 +4,11 @@ from __future__ import annotations
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
-from app.models import Application, Document, FundingOpportunity
+from app.models import Application, ApplicationDocument, Document, FundingOpportunity
 from app.services.application_versions import freeze_application_version, verify_version_hash
 from app.workflow import consume_approval_for_external_action, issue_approval_token
 from tests.auth_helpers import csrf_headers, register_session
@@ -48,6 +49,25 @@ async def _seed_app(org_id: str, *, status: str = "draft") -> tuple[Application,
         return application, opp
 
 
+async def _associate_docs(
+    db, *,
+    application_id: str,
+    organisation_id: str,
+    document_ids: list[str],
+) -> None:
+    """Create ApplicationDocument rows (mirrors PUT /applications/{id}/documents)."""
+    for doc_id in document_ids:
+        db.add(
+            ApplicationDocument(
+                organisation_id=organisation_id,
+                application_id=application_id,
+                document_id=doc_id,
+                role="other",
+            )
+        )
+    await db.flush()
+
+
 @pytest.mark.asyncio
 async def test_freeze_selected_documents_only():
     transport = ASGITransport(app=fastapi_app)
@@ -80,6 +100,14 @@ async def test_freeze_selected_documents_only():
             await db.refresh(doc_in)
             await db.refresh(doc_other)
 
+            # Only associate doc_in — freeze must use saved associations only
+            await _associate_docs(
+                db,
+                application_id=application.id,
+                organisation_id=org_id,
+                document_ids=[doc_in.id],
+            )
+
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
                 db,
@@ -87,7 +115,6 @@ async def test_freeze_selected_documents_only():
                 organisation_id=org_id,
                 created_by=data["user_id"],
                 freeze_note="v1",
-                document_ids=[doc_in.id],
             )
             await db.commit()
 
@@ -98,7 +125,7 @@ async def test_freeze_selected_documents_only():
 
             docs = (
                 await db.execute(
-                    __import__("sqlalchemy").select(ApplicationVersionDocument).where(
+                    select(ApplicationVersionDocument).where(
                         ApplicationVersionDocument.version_id == version.id
                     )
                 )
@@ -115,6 +142,61 @@ async def test_freeze_selected_documents_only():
 
 
 @pytest.mark.asyncio
+async def test_freeze_rejects_document_ids_kwarg():
+    """document_ids must not be accepted on freeze (fail closed)."""
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        data = await register_session(client, email="freeze_reject@example.com")
+        org_id = data["organisation_id"]
+        application, _ = await _seed_app(org_id)
+
+        async with SessionLocal() as db:
+            doc = Document(
+                organisation_id=org_id,
+                filename="reg.pdf",
+                category="registration",
+                size_bytes=12,
+                storage_key=f"{org_id}/rej.pdf",
+                content_hash="c" * 64,
+            )
+            db.add(doc)
+            await db.commit()
+            await db.refresh(doc)
+            await _associate_docs(
+                db,
+                application_id=application.id,
+                organisation_id=org_id,
+                document_ids=[doc.id],
+            )
+            app_row = await db.get(Application, application.id)
+            with pytest.raises(Exception):
+                await freeze_application_version(
+                    db,
+                    application=app_row,
+                    organisation_id=org_id,
+                    document_ids=[doc.id],
+                )
+
+
+@pytest.mark.asyncio
+async def test_freeze_rejects_empty_associations():
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        data = await register_session(client, email="freeze_empty@example.com")
+        org_id = data["organisation_id"]
+        application, _ = await _seed_app(org_id)
+
+        async with SessionLocal() as db:
+            app_row = await db.get(Application, application.id)
+            with pytest.raises(Exception):
+                await freeze_application_version(
+                    db,
+                    application=app_row,
+                    organisation_id=org_id,
+                )
+
+
+@pytest.mark.asyncio
 async def test_approval_requires_version_binding():
     transport = ASGITransport(app=fastapi_app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -123,9 +205,27 @@ async def test_approval_requires_version_binding():
         application, _ = await _seed_app(org_id)
 
         async with SessionLocal() as db:
+            doc = Document(
+                organisation_id=org_id,
+                filename="bind.pdf",
+                category="other",
+                size_bytes=8,
+                storage_key=f"{org_id}/bind.pdf",
+                content_hash="d" * 64,
+            )
+            db.add(doc)
+            await db.commit()
+            await db.refresh(doc)
+            await _associate_docs(
+                db,
+                application_id=application.id,
+                organisation_id=org_id,
+                document_ids=[doc.id],
+            )
+
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             await db.commit()
 
@@ -159,9 +259,27 @@ async def test_wrong_package_hash_rejected():
         application, _ = await _seed_app(org_id)
 
         async with SessionLocal() as db:
+            doc = Document(
+                organisation_id=org_id,
+                filename="hash.pdf",
+                category="other",
+                size_bytes=8,
+                storage_key=f"{org_id}/hash.pdf",
+                content_hash="e" * 64,
+            )
+            db.add(doc)
+            await db.commit()
+            await db.refresh(doc)
+            await _associate_docs(
+                db,
+                application_id=application.id,
+                organisation_id=org_id,
+                document_ids=[doc.id],
+            )
+
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             await db.commit()
 
@@ -181,16 +299,31 @@ async def test_cross_tenant_version_access_denied():
     transport = ASGITransport(app=fastapi_app)
     async with AsyncClient(transport=transport, base_url="http://test") as c1:
         a1 = await register_session(c1, email="tenant_a@example.com")
-        headers1 = csrf_headers(a1["csrf_token"])
         application, _ = await _seed_app(a1["organisation_id"])
 
         async with SessionLocal() as db:
+            doc = Document(
+                organisation_id=a1["organisation_id"],
+                filename="ta.pdf",
+                category="other",
+                size_bytes=4,
+                storage_key=f"{a1['organisation_id']}/ta.pdf",
+                content_hash="f" * 64,
+            )
+            db.add(doc)
+            await db.commit()
+            await db.refresh(doc)
+            await _associate_docs(
+                db,
+                application_id=application.id,
+                organisation_id=a1["organisation_id"],
+                document_ids=[doc.id],
+            )
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
                 db,
                 application=app_row,
                 organisation_id=a1["organisation_id"],
-                document_ids=[],
             )
             await db.commit()
             version_id = version.id
@@ -215,9 +348,27 @@ async def test_consume_requires_exact_version_binding():
         application, _ = await _seed_app(org_id, status="draft")
 
         async with SessionLocal() as db:
+            doc = Document(
+                organisation_id=org_id,
+                filename="consume.pdf",
+                category="other",
+                size_bytes=4,
+                storage_key=f"{org_id}/consume.pdf",
+                content_hash="1" * 64,
+            )
+            db.add(doc)
+            await db.commit()
+            await db.refresh(doc)
+            await _associate_docs(
+                db,
+                application_id=application.id,
+                organisation_id=org_id,
+                document_ids=[doc.id],
+            )
+
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             token = await issue_approval_token(
                 db,
