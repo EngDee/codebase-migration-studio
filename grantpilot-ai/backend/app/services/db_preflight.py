@@ -1,16 +1,17 @@
 """Production database identity preflight (S2A-FI-06).
 
-Separates migration credentials from API/worker runtime credentials and
-proves hardening properties against the live catalog when connected to Postgres.
+Uses independent connections for API and worker DSNs so worker privileges are
+verified as the worker identity, not inspected through the API connection.
 
 Does not print secrets. Safe to call at process start; returns structured results.
 """
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 IMMUTABLE_TABLES = (
     "application_versions",
@@ -19,7 +20,19 @@ IMMUTABLE_TABLES = (
     "audit_events",
 )
 
-# Worker must not read sessions or audit streams; version mutation surfaces denied.
+TENANT_RLS_TABLES = (
+    "applications",
+    "documents",
+    "application_versions",
+    "application_version_documents",
+    "application_version_facts",
+)
+
+# FORCE RLS is preferred for tenant tables but not universally required when the
+# table owner is never a BYPASSRLS runtime role. We require RLS enabled; FORCE
+# is reported and recommended.
+REQUIRE_FORCE_RLS = False
+
 SENSITIVE_WORKER_DENY_SELECT = ("auth_sessions", "audit_events")
 SENSITIVE_WORKER_DENY_MUTATE = (
     "auth_sessions",
@@ -28,6 +41,14 @@ SENSITIVE_WORKER_DENY_MUTATE = (
     "application_version_documents",
     "application_version_facts",
 )
+
+
+def role_from_dsn(url: str) -> str | None:
+    try:
+        parsed = urlparse(url.replace("postgresql+asyncpg://", "postgresql://", 1))
+        return parsed.username
+    except Exception:  # noqa: BLE001
+        return None
 
 
 async def _role_attrs(conn: AsyncConnection, role_name: str) -> dict[str, Any]:
@@ -98,12 +119,26 @@ async def check_runtime_role(
     migration_role: str | None,
     deny_mutate_immutable: bool = True,
     deny_sensitive: bool = False,
+    expect_connected_as: str | None = None,
 ) -> dict[str, Any]:
-    attrs = await _role_attrs(conn, role_name)
     issues: list[str] = []
+    connected_as = await _current_user(conn)
+    if expect_connected_as and connected_as != expect_connected_as:
+        issues.append(
+            f"{label} connected as '{connected_as}' but expected '{expect_connected_as}'"
+        )
+
+    attrs = await _role_attrs(conn, role_name)
     if not attrs.get("exists"):
         issues.append(f"{label} role '{role_name}' does not exist")
-        return {"label": label, "role": role_name, "ok": False, "issues": issues, **attrs}
+        return {
+            "label": label,
+            "role": role_name,
+            "ok": False,
+            "issues": issues,
+            "connected_as": connected_as,
+            **attrs,
+        }
 
     if attrs.get("rolsuper"):
         issues.append(f"{label} role is SUPERUSER")
@@ -111,6 +146,8 @@ async def check_runtime_role(
         issues.append(f"{label} role has BYPASSRLS")
     if migration_role and role_name == migration_role:
         issues.append(f"{label} role must not equal migration role '{migration_role}'")
+    if migration_role and connected_as == migration_role:
+        issues.append(f"{label} connected identity is migration role '{migration_role}'")
 
     ownership: dict[str, str | None] = {}
     for table in IMMUTABLE_TABLES:
@@ -149,8 +186,44 @@ async def check_runtime_role(
         "issues": issues,
         "ownership": ownership,
         "privileges": privileges,
+        "connected_as": connected_as,
         **attrs,
     }
+
+
+async def _check_rls(conn: AsyncConnection) -> tuple[dict[str, Any], list[str]]:
+    rls_rows = (
+        await conn.execute(
+            text(
+                """
+                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relname = ANY(:tables)
+                """
+            ),
+            {"tables": list(TENANT_RLS_TABLES)},
+        )
+    ).mappings().all()
+    rls = {
+        r["relname"]: {
+            "row_security": bool(r["relrowsecurity"]),
+            "force_row_security": bool(r["relforcerowsecurity"]),
+        }
+        for r in rls_rows
+    }
+    issues: list[str] = []
+    for table in TENANT_RLS_TABLES:
+        flags = rls.get(table)
+        if not flags:
+            issues.append(f"RLS table missing from catalog: {table}")
+            continue
+        if not flags.get("row_security"):
+            issues.append(f"RLS not enabled on: {table}")
+        if REQUIRE_FORCE_RLS and not flags.get("force_row_security"):
+            issues.append(f"FORCE ROW LEVEL SECURITY not set on: {table}")
+    return rls, issues
 
 
 async def run_production_preflight(
@@ -159,8 +232,9 @@ async def run_production_preflight(
     api_role: str,
     worker_role: str,
     migration_role: str | None = None,
+    worker_database_url: str | None = None,
 ) -> dict[str, Any]:
-    """Execute preflight against Postgres. Returns ok=False with issues on failure."""
+    """Execute preflight with independent API and worker connections when possible."""
     if engine.dialect.name != "postgresql":
         return {
             "ok": True,
@@ -168,74 +242,67 @@ async def run_production_preflight(
             "reason": "not_postgresql",
         }
 
-    async with engine.connect() as conn:
-        connected_as = await _current_user(conn)
-        # Prefer verifying the actual connected identity when it matches api_role
-        effective_api = api_role
-        if connected_as and connected_as != api_role:
-            # Still check configured api_role; note mismatch
-            api_mismatch = f"connected as '{connected_as}' but api_role configured as '{api_role}'"
-        else:
-            api_mismatch = None
+    issues: list[str] = []
 
+    async with engine.connect() as api_conn:
         api = await check_runtime_role(
-            conn,
-            role_name=effective_api,
+            api_conn,
+            role_name=api_role,
             label="api",
             migration_role=migration_role,
             deny_mutate_immutable=True,
             deny_sensitive=False,
+            expect_connected_as=api_role,
         )
-        worker = await check_runtime_role(
-            conn,
-            role_name=worker_role,
-            label="worker",
-            migration_role=migration_role,
-            deny_mutate_immutable=True,
-            deny_sensitive=True,
-        )
+        rls, rls_issues = await _check_rls(api_conn)
+        issues.extend(api.get("issues") or [])
+        issues.extend(rls_issues)
 
-        rls_rows = (
-            await conn.execute(
-                text(
-                    """
-                    SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
-                    FROM pg_class c
-                    JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE n.nspname = 'public'
-                      AND c.relname IN (
-                        'applications', 'documents', 'application_versions',
-                        'application_version_documents', 'application_version_facts'
-                      )
-                    """
+    worker: dict[str, Any]
+    if worker_database_url:
+        worker_engine = create_async_engine(worker_database_url, echo=False, pool_size=1)
+        try:
+            async with worker_engine.connect() as worker_conn:
+                worker = await check_runtime_role(
+                    worker_conn,
+                    role_name=worker_role,
+                    label="worker",
+                    migration_role=migration_role,
+                    deny_mutate_immutable=True,
+                    deny_sensitive=True,
+                    expect_connected_as=worker_role,
                 )
-            )
-        ).mappings().all()
-        rls = {
-            r["relname"]: {
-                "row_security": bool(r["relrowsecurity"]),
-                "force_row_security": bool(r["relforcerowsecurity"]),
+                issues.extend(worker.get("issues") or [])
+        except Exception as exc:  # noqa: BLE001
+            worker = {
+                "label": "worker",
+                "role": worker_role,
+                "ok": False,
+                "issues": [f"worker DSN connection failed: {type(exc).__name__}"],
             }
-            for r in rls_rows
-        }
-        rls_issues = [
-            t
-            for t, flags in rls.items()
-            if not flags.get("row_security")
-        ]
+            issues.append(f"worker DSN connection failed: {type(exc).__name__}")
+        finally:
+            await worker_engine.dispose()
+    else:
+        # Fallback: inspect worker role attributes via API connection (weaker).
+        async with engine.connect() as api_conn:
+            worker = await check_runtime_role(
+                api_conn,
+                role_name=worker_role,
+                label="worker",
+                migration_role=migration_role,
+                deny_mutate_immutable=True,
+                deny_sensitive=True,
+            )
+            issues.extend(worker.get("issues") or [])
+            issues.append("worker DSN not provided; worker identity not independently connected")
 
-        issues = list(api.get("issues") or []) + list(worker.get("issues") or [])
-        if api_mismatch:
-            issues.append(api_mismatch)
-        if rls_issues:
-            issues.append(f"RLS not enabled on: {', '.join(rls_issues)}")
-
-        return {
-            "ok": len(issues) == 0,
-            "skipped": False,
-            "connected_as": connected_as,
-            "api": api,
-            "worker": worker,
-            "rls": rls,
-            "issues": issues,
-        }
+    return {
+        "ok": len(issues) == 0,
+        "skipped": False,
+        "api": api,
+        "worker": worker,
+        "rls": rls,
+        "issues": issues,
+        "require_force_rls": REQUIRE_FORCE_RLS,
+    }
