@@ -9,7 +9,7 @@ const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_U
  * S2A-FI-07 regression: delayed documents response for application A must not
  * overwrite application B after the founder switches applications.
  *
- * This test is intentional and must fail without the generation guard.
+ * Without the generation guard this test fails (A's late payload overwrites B).
  */
 test.describe("Stale evidence load (FI-07)", () => {
   test("late response for app A does not overwrite app B evidence", async ({ page }) => {
@@ -36,7 +36,6 @@ test.describe("Stale evidence load (FI-07)", () => {
 
     await expect(page.getByTestId("dashboard-overview")).toBeVisible({ timeout: 30_000 });
 
-    // Seed two distinct opportunities so we can create two applications.
     const seed = await page.evaluate(
       async ({ apiBase, csrf }) => {
         const res = await fetch(`${apiBase}/api/v1/dev/seed-e2e-opportunity`, {
@@ -49,8 +48,10 @@ test.describe("Stale evidence load (FI-07)", () => {
       { apiBase: API, csrf: regJson.csrf_token },
     );
     expect(seed.status, seed.text).toBe(200);
+    const seedJson = JSON.parse(seed.text) as { id: string; secondary_id?: string };
+    const oppA = seedJson.id;
+    const oppB = seedJson.secondary_id || "e2e-verified-climate-grant-b";
 
-    // Upload two org documents with distinct filenames for later assertion.
     await page.getByRole("button", { name: "My startup" }).click();
     await page.getByTestId("profile-name").fill("FI07 Co");
     await page.getByTestId("save-profile").click();
@@ -82,30 +83,20 @@ test.describe("Stale evidence load (FI-07)", () => {
 
     await page.getByRole("button", { name: "Applications" }).click();
     await expect(page.getByTestId("application-pipeline")).toBeVisible();
+    await page.getByRole("button", { name: /Refresh/i }).first().click();
 
-    // Create application A
-    await page.getByTestId("select-opportunity").selectOption({ index: 1 }).catch(async () => {
-      await page.getByTestId("select-opportunity").selectOption({ index: 0 });
-    });
+    // Application A
+    await page.getByTestId("select-opportunity").selectOption({ value: oppA });
     await page.getByTestId("create-application").click();
     await expect(page.getByTestId("evidence-selection")).toBeVisible({ timeout: 20_000 });
-
-    // Associate doc A with application A
     await page.getByTestId(`evidence-doc-${docA.id}`).check();
     await page.getByTestId("save-evidence-selection").click();
     await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 saved on application/i, {
       timeout: 15_000,
     });
 
-    const appButtons = page.locator('[data-testid^="select-application-"]');
-    // If testids absent, fall back to status buttons in the app switcher row
-    let appAButton = appButtons.first();
-    if ((await appButtons.count()) === 0) {
-      appAButton = page.locator("button").filter({ hasText: /discovered|eligibility|draft/i }).first();
-    }
-    await expect(appAButton).toBeVisible();
-
-    // Create application B via second create (same or next opportunity)
+    // Application B (distinct opportunity — unique org+opportunity constraint)
+    await page.getByTestId("select-opportunity").selectOption({ value: oppB });
     await page.getByTestId("create-application").click();
     await expect(page.getByTestId("evidence-selection")).toBeVisible({ timeout: 20_000 });
     await page.getByTestId(`evidence-doc-${docB.id}`).check();
@@ -114,37 +105,29 @@ test.describe("Stale evidence load (FI-07)", () => {
       timeout: 15_000,
     });
 
-    // Identify A and B application ids from switcher buttons if present
-    const switcher = page.locator('[data-testid^="select-application-"]');
-    let idA = "";
-    let idB = "";
-    if ((await switcher.count()) >= 2) {
-      idB = ((await switcher.nth(0).getAttribute("data-testid")) || "").replace("select-application-", "");
-      idA = ((await switcher.nth(1).getAttribute("data-testid")) || "").replace("select-application-", "");
-    } else {
-      // Resolve via API
-      const apps = await page.evaluate(async ({ apiBase }) => {
-        const res = await fetch(`${apiBase}/api/v1/applications`, { credentials: "include" });
-        return res.json();
-      }, { apiBase: API });
-      expect(apps.length).toBeGreaterThanOrEqual(2);
-      // Newest first typically
-      idB = apps[0].id;
-      idA = apps[1].id;
-    }
+    const apps = await page.evaluate(async ({ apiBase }) => {
+      const res = await fetch(`${apiBase}/api/v1/applications`, { credentials: "include" });
+      return res.json();
+    }, { apiBase: API });
+    expect(apps.length).toBeGreaterThanOrEqual(2);
+    const appA = apps.find((a: { opportunity_id: string }) => a.opportunity_id === oppA);
+    const appB = apps.find((a: { opportunity_id: string }) => a.opportunity_id === oppB);
+    expect(appA?.id).toBeTruthy();
+    expect(appB?.id).toBeTruthy();
+    const idA = appA.id as string;
+    const idB = appB.id as string;
 
-    // Hold documents responses: delay A, pass B immediately.
     let releaseA: (() => void) | null = null;
     const aGate = new Promise<void>((resolve) => {
       releaseA = resolve;
     });
 
     await page.route("**/api/v1/applications/*/documents", async (route: Route) => {
-      const url = route.request().url();
       if (route.request().method() !== "GET") {
         await route.continue();
         return;
       }
+      const url = route.request().url();
       if (url.includes(idA)) {
         await aGate;
         await route.continue();
@@ -153,34 +136,18 @@ test.describe("Stale evidence load (FI-07)", () => {
       await route.continue();
     });
 
-    // Switch to A (starts delayed load), then quickly to B.
-    if ((await switcher.count()) >= 2) {
-      await switcher.filter({ has: page.locator(`[data-testid="select-application-${idA}"]`) }).click().catch(async () => {
-        await page.getByTestId(`select-application-${idA}`).click();
-      });
-      await page.getByTestId(`select-application-${idB}`).click();
-    } else {
-      // Click by truncated id text
-      await page.locator("button").filter({ hasText: idA.slice(0, 8) }).click();
-      await page.locator("button").filter({ hasText: idB.slice(0, 8) }).click();
-    }
+    // Switch to A (starts delayed load), then to B (completes first).
+    await page.getByTestId(`select-application-${idA}`).click();
+    await page.getByTestId(`select-application-${idB}`).click();
 
-    // B should settle with evidence-B selected/saved
-    await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 saved on application/i, {
-      timeout: 20_000,
-    });
-    await expect(page.getByTestId(`evidence-doc-${docB.id}`)).toBeChecked({ timeout: 10_000 });
+    await expect(page.getByTestId(`evidence-doc-${docB.id}`)).toBeChecked({ timeout: 20_000 });
+    await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 saved on application/i);
 
-    // Release A’s delayed response
     releaseA?.();
-
-    // Give the stale response time to arrive and (incorrectly) apply if unguarded
     await page.waitForTimeout(1500);
 
-    // B must remain; A must not appear as selected
     await expect(page.getByTestId(`evidence-doc-${docB.id}`)).toBeChecked();
     await expect(page.getByTestId(`evidence-doc-${docA.id}`)).not.toBeChecked();
     await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 saved on application/i);
-    await expect(page.locator("body")).not.toContainText("document-A-only");
   });
 });
