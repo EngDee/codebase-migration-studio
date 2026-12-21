@@ -16,6 +16,7 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
 from app.models import (
     Application,
+    ApplicationDocument,
     ApplicationVersion,
     ApplicationVersionDocument,
     ApprovalToken,
@@ -43,7 +44,10 @@ async def prepare_db():
 async def _seed_app_with_doc(
     org_id: str, payload: bytes = b"gate-evidence-v1"
 ) -> tuple[str, str, str, str]:
-    """Returns (application_id, document_id, storage_key, content_hash)."""
+    """Returns (application_id, document_id, storage_key, content_hash).
+
+    Associates the document via ApplicationDocument (current freeze contract).
+    """
     content_hash = content_hash_bytes(payload)
     async with SessionLocal() as db:
         opp = FundingOpportunity(
@@ -79,6 +83,15 @@ async def _seed_app_with_doc(
             content_hash=content_hash,
         )
         db.add(doc)
+        await db.flush()
+        db.add(
+            ApplicationDocument(
+                organisation_id=org_id,
+                application_id=application.id,
+                document_id=doc.id,
+                role="registration",
+            )
+        )
         await db.commit()
         await db.refresh(application)
         await db.refresh(doc)
@@ -99,7 +112,6 @@ async def test_normal_approve_and_consume_when_objects_match():
                 db,
                 application=app_row,
                 organisation_id=org_id,
-                document_ids=[doc_id],
             )
             token = await issue_approval_token(
                 db,
@@ -153,7 +165,6 @@ async def test_modified_object_after_freeze_blocks_approve():
                 db,
                 application=app_row,
                 organisation_id=org_id,
-                document_ids=[doc_id],
             )
             token = await issue_approval_token(
                 db,
@@ -206,7 +217,6 @@ async def test_modified_object_after_approve_blocks_consume_token_unconsumed():
                 db,
                 application=app_row,
                 organisation_id=org_id,
-                document_ids=[doc_id],
             )
             token = await issue_approval_token(
                 db,
@@ -267,7 +277,6 @@ async def test_deleted_object_blocks_consume():
                 db,
                 application=app_row,
                 organisation_id=org_id,
-                document_ids=[doc_id],
             )
             token = await issue_approval_token(
                 db,
@@ -323,7 +332,6 @@ async def test_retry_succeeds_after_restoring_object():
                 db,
                 application=app_row,
                 organisation_id=org_id,
-                document_ids=[doc_id],
             )
             token = await issue_approval_token(
                 db,
@@ -389,7 +397,6 @@ async def test_cross_tenant_object_reference_rejected_at_verify_path():
                 db,
                 application=app_row,
                 organisation_id=org1,
-                document_ids=[doc_id],
             )
             token = await issue_approval_token(
                 db,
@@ -421,7 +428,7 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
     """Direct regression: org A document cannot become evidence for org B version.
 
     Verifies:
-    - Cross-tenant document association is rejected at freeze
+    - document_ids on freeze is rejected (current contract) and foreign association is impossible
     - Cross-tenant object bytes cannot be retrieved under the other org context
     - Failed foreign freeze leaves no version / approval token for that package
     """
@@ -443,12 +450,10 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
         try:
             foreign_bytes = backend.get_bytes(org_b, storage_key_a)
         except HTTPException:
-            # Expected: key prefix / org boundary denied
             isolation_ok = True
         except (OSError, FileNotFoundError, PermissionError):
             isolation_ok = True
         else:
-            # If bytes are returned, they must not be org A's secret evidence
             assert foreign_bytes != secret, (
                 "Org A's secret evidence bytes must not be readable under Org B context"
             )
@@ -458,7 +463,7 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
             isolation_ok = True
         assert isolation_ok, "Storage isolation check did not complete"
 
-        # --- Attempt freeze with foreign document; must fail ---
+        # --- Attempt freeze with foreign document_ids; must fail (rejected by contract) ---
         async with SessionLocal() as db:
             app_b = await db.get(Application, app_b_id)
             with pytest.raises(Exception) as exc:
@@ -466,7 +471,7 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
                     db,
                     application=app_b,
                     organisation_id=org_b,
-                    document_ids=[doc_a_id],  # foreign document
+                    document_ids=[doc_a_id],  # foreign document + obsolete arg
                 )
             msg = str(exc.value).lower()
             assert (
@@ -474,10 +479,9 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
                 or "organisation" in msg
                 or "400" in msg
                 or "document" in msg
-            ), f"Expected cross-tenant freeze rejection, got: {exc.value}"
+            ), f"Expected cross-tenant/document_ids freeze rejection, got: {exc.value}"
 
-            # R2-B: foreign-evidence freeze failure leaves no version or approval
-            # token associated with a package containing the foreign document.
+            # R2-B: foreign-evidence freeze failure leaves no version referencing foreign doc
             versions = (
                 await db.execute(
                     select(ApplicationVersion).where(
@@ -507,8 +511,6 @@ async def test_cross_tenant_document_cannot_be_frozen_or_approved_for_foreign_ap
                     )
                 )
             ).scalars().all()
-            # No token should exist for this application yet (freeze never succeeded
-            # with foreign evidence; we did not issue any token in this path).
             assert len(tokens) == 0, (
                 "No approval token may exist for a foreign-evidence package"
             )

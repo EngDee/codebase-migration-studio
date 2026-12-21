@@ -4,12 +4,11 @@ from __future__ import annotations
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, text
 
 from app import storage as storage_service
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
-from app.models import Application, ApplicationVersionDocument, Document, FundingOpportunity
+from app.models import Application, ApplicationDocument, Document, FundingOpportunity
 from app.services.package_hash import content_hash_bytes
 from tests.auth_helpers import csrf_headers, register_session
 
@@ -23,7 +22,10 @@ async def prepare_db():
 
 
 async def _seed_with_stored_doc(org_id: str, payload: bytes = b"evidence-bytes-v1") -> tuple[str, str, str]:
-    """Returns (application_id, document_id, content_hash)."""
+    """Returns (application_id, document_id, content_hash).
+
+    Creates ApplicationDocument association so freeze can use saved evidence.
+    """
     content_hash = content_hash_bytes(payload)
     async with SessionLocal() as db:
         opp = FundingOpportunity(
@@ -40,8 +42,8 @@ async def _seed_with_stored_doc(org_id: str, payload: bytes = b"evidence-bytes-v
             organisation_id=org_id,
             opportunity_id=opp.id,
             status="draft",
-            draft_json='{"title": "D", "sections": [], "mode": "deterministic"}',
-            quality_json='{"approved_for_pending": true}',
+            draft_json=None,
+            quality_json=None,
         )
         db.add(application)
         await db.flush()
@@ -56,10 +58,37 @@ async def _seed_with_stored_doc(org_id: str, payload: bytes = b"evidence-bytes-v
             content_hash=content_hash,
         )
         db.add(doc)
+        await db.flush()
+        db.add(
+            ApplicationDocument(
+                organisation_id=org_id,
+                application_id=application.id,
+                document_id=doc.id,
+                role="registration",
+            )
+        )
         await db.commit()
         await db.refresh(application)
         await db.refresh(doc)
         return application.id, doc.id, content_hash
+
+
+async def _draft_and_freeze(
+    client: AsyncClient, headers: dict[str, str], app_id: str
+) -> str:
+    """Run draft then freeze without document_ids; return version_id."""
+    draft = await client.post(
+        f"/api/v1/applications/{app_id}/run-draft",
+        headers=headers,
+    )
+    assert draft.status_code == 200, draft.text
+    freeze = await client.post(
+        f"/api/v1/applications/{app_id}/versions",
+        headers=headers,
+        json={"freeze_note": "object integrity"},
+    )
+    assert freeze.status_code == 200, freeze.text
+    return freeze.json()["id"]
 
 
 @pytest.mark.asyncio
@@ -70,13 +99,7 @@ async def test_verify_objects_all_match():
         headers = csrf_headers(data["csrf_token"])
         app_id, doc_id, _ = await _seed_with_stored_doc(data["organisation_id"])
 
-        freeze = await client.post(
-            f"/api/v1/applications/{app_id}/versions",
-            headers=headers,
-            json={"document_ids": [doc_id]},
-        )
-        assert freeze.status_code == 200, freeze.text
-        version_id = freeze.json()["id"]
+        version_id = await _draft_and_freeze(client, headers, app_id)
 
         # Manifest verification
         mh = await client.post(
@@ -108,12 +131,7 @@ async def test_verify_objects_missing_object_bytes():
         org_id = data["organisation_id"]
         app_id, doc_id, _ = await _seed_with_stored_doc(org_id)
 
-        freeze = await client.post(
-            f"/api/v1/applications/{app_id}/versions",
-            headers=headers,
-            json={"document_ids": [doc_id]},
-        )
-        version_id = freeze.json()["id"]
+        version_id = await _draft_and_freeze(client, headers, app_id)
 
         async with SessionLocal() as db:
             doc = await db.get(Document, doc_id)
@@ -140,12 +158,7 @@ async def test_verify_objects_modified_bytes():
         org_id = data["organisation_id"]
         app_id, doc_id, _ = await _seed_with_stored_doc(org_id, b"original-bytes")
 
-        freeze = await client.post(
-            f"/api/v1/applications/{app_id}/versions",
-            headers=headers,
-            json={"document_ids": [doc_id]},
-        )
-        version_id = freeze.json()["id"]
+        version_id = await _draft_and_freeze(client, headers, app_id)
 
         async with SessionLocal() as db:
             doc = await db.get(Document, doc_id)
@@ -174,12 +187,7 @@ async def test_verify_objects_missing_document_row():
         org_id = data["organisation_id"]
         app_id, doc_id, _ = await _seed_with_stored_doc(org_id)
 
-        freeze = await client.post(
-            f"/api/v1/applications/{app_id}/versions",
-            headers=headers,
-            json={"document_ids": [doc_id]},
-        )
-        version_id = freeze.json()["id"]
+        version_id = await _draft_and_freeze(client, headers, app_id)
 
         async with SessionLocal() as db:
             doc = await db.get(Document, doc_id)
@@ -207,12 +215,7 @@ async def test_verify_objects_wrong_application_relationship():
         org_id = data["organisation_id"]
         app_id, doc_id, _ = await _seed_with_stored_doc(org_id)
 
-        freeze = await client.post(
-            f"/api/v1/applications/{app_id}/versions",
-            headers=headers,
-            json={"document_ids": [doc_id]},
-        )
-        version_id = freeze.json()["id"]
+        version_id = await _draft_and_freeze(client, headers, app_id)
 
         other_app = await _seed_with_stored_doc(org_id)
         other_app_id = other_app[0]
@@ -231,12 +234,7 @@ async def test_verify_objects_cross_tenant_denied():
         a1 = await register_session(c1, email="objtenant1@example.com")
         headers1 = csrf_headers(a1["csrf_token"])
         app_id, doc_id, _ = await _seed_with_stored_doc(a1["organisation_id"])
-        freeze = await c1.post(
-            f"/api/v1/applications/{app_id}/versions",
-            headers=headers1,
-            json={"document_ids": [doc_id]},
-        )
-        version_id = freeze.json()["id"]
+        version_id = await _draft_and_freeze(c1, headers1, app_id)
 
     async with AsyncClient(transport=transport, base_url="http://test") as c2:
         a2 = await register_session(c2, email="objtenant2@example.com")
