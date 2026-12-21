@@ -304,7 +304,11 @@ test.describe("Founder journey", () => {
     };
     expect(submitJson.application_version_id).toBe(freezeJson.id);
     expect(submitJson.package_hash).toBe(freezeJson.package_hash);
-    await expect(page.locator(".notice")).toContainText(/Recorded as submitted/i, { timeout: 15_000 });
+    // Product message from POST /external-submit (human-led policy; no automated portal action)
+    await expect(page.locator(".notice")).toContainText(
+      /Human-led external submit recorded; no automated portal action performed/i,
+      { timeout: 15_000 },
+    );
 
     await page.getByRole("button", { name: /Refresh/i }).first().click();
     await expect(page.locator("body")).toContainText("GRANT-E2E-REF-42");
