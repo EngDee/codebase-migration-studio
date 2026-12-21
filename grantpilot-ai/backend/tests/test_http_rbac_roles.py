@@ -1,18 +1,20 @@
-"""HTTP-level organisation role matrix tests (S2A-FI-05)."""
+"""HTTP-level organisation role matrix tests (S2A-FI-05).
+
+Uses real memberships (founder / member / viewer) and distinct sessions.
+Cookie jar is cleared synchronously before switching identities.
+"""
 from __future__ import annotations
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
 
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
+from app.middleware.rbac_gate import match_operation
 from app.models import Membership, User
 from app.security import hash_password
 from tests.auth_helpers import csrf_headers, login_session, register_session
-
-TRUSTED_ORIGIN = "http://localhost:5173"
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -24,7 +26,11 @@ async def prepare_db():
 
 
 async def _register_founder(client: AsyncClient, email: str, org: str) -> dict:
-    return await register_session(client, email=email, organisation_name=org)
+    data = await register_session(client, email=email, organisation_name=org)
+    assert data.get("organisation_id")
+    assert data.get("csrf_token")
+    assert data.get("role") == "founder"
+    return data
 
 
 async def _add_member(
@@ -53,6 +59,48 @@ async def _add_member(
         await db.commit()
 
 
+def _switch_session(client: AsyncClient) -> None:
+    """Drop prior session cookies (httpx Cookies.clear is synchronous)."""
+    client.cookies.clear()
+
+
+async def _login_as(
+    client: AsyncClient,
+    *,
+    email: str,
+    organisation_id: str,
+    expected_role: str,
+) -> dict:
+    _switch_session(client)
+    data = await login_session(client, email=email, organisation_id=organisation_id)
+    assert data.get("csrf_token"), data
+    assert data.get("organisation_id") == organisation_id, data
+    assert data.get("role") == expected_role, data
+    me = await client.get("/api/v1/auth/me")
+    assert me.status_code == 200, me.text
+    body = me.json()
+    assert body["organisation_id"] == organisation_id
+    assert body["role"] == expected_role
+    return data
+
+
+def test_match_operation_exact_paths():
+    assert match_operation("PUT", "/api/v1/applications/abc/documents") == "evidence_associate"
+    assert match_operation("POST", "/api/v1/applications/abc/versions") == "application_freeze"
+    assert match_operation("POST", "/api/v1/applications/abc/request-approval") == "approval_request"
+    assert match_operation("POST", "/api/v1/applications/approvals/decide") == "approval_decide"
+    assert match_operation("POST", "/api/v1/applications/abc/external-submit") == "external_submit_record"
+    assert match_operation("POST", "/api/v1/documents") == "document_upload"
+    assert match_operation("POST", "/api/v1/documents/facts/f1/confirm") == "evidence_confirm"
+    assert match_operation("POST", "/api/v1/applications/abc/run-draft") == "draft_edit"
+    assert match_operation("PUT", "/api/v1/applications/abc/draft") == "draft_edit"
+    # Unmatched / malformed — no elevated permission mapping
+    assert match_operation("GET", "/api/v1/applications") is None
+    assert match_operation("POST", "/api/v1/applications/abc/versions/extra") is None
+    assert match_operation("PUT", "/api/v1/applications//documents") is None
+    assert match_operation("POST", "/api/v1/applications/approvals/decide/extra") is None
+
+
 @pytest.mark.asyncio
 async def test_viewer_cannot_upload_document():
     transport = ASGITransport(app=app)
@@ -64,10 +112,11 @@ async def test_viewer_cannot_upload_document():
             organisation_id=org_id,
             role="viewer",
         )
-        # Clear founder session; login as viewer
-        await client.cookies.clear()
-        viewer = await login_session(
-            client, email="viewer-rbac@example.com", organisation_id=org_id
+        viewer = await _login_as(
+            client,
+            email="viewer-rbac@example.com",
+            organisation_id=org_id,
+            expected_role="viewer",
         )
         headers = csrf_headers(viewer["csrf_token"])
         res = await client.post(
@@ -77,7 +126,51 @@ async def test_viewer_cannot_upload_document():
             data={"category": "other"},
         )
         assert res.status_code == 403, res.text
-        assert "viewer" in res.json()["detail"].lower() or "not permitted" in res.json()["detail"].lower()
+        detail = res.json()["detail"].lower()
+        assert "viewer" in detail or "not permitted" in detail
+
+
+@pytest.mark.asyncio
+async def test_viewer_cannot_freeze_or_associate_evidence():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        founder = await _register_founder(client, "founder3@example.com", "RBAC Org 3")
+        org_id = founder["organisation_id"]
+        await _add_member(
+            email="viewer2@example.com",
+            organisation_id=org_id,
+            role="viewer",
+        )
+        viewer = await _login_as(
+            client,
+            email="viewer2@example.com",
+            organisation_id=org_id,
+            expected_role="viewer",
+        )
+        headers = csrf_headers(viewer["csrf_token"])
+        freeze = await client.post(
+            "/api/v1/applications/00000000-0000-0000-0000-000000000001/versions",
+            headers=headers,
+            json={},
+        )
+        assert freeze.status_code == 403, freeze.text
+
+        associate = await client.put(
+            "/api/v1/applications/00000000-0000-0000-0000-000000000001/documents",
+            headers=headers,
+            json={"document_ids": []},
+        )
+        assert associate.status_code == 403, associate.text
+
+        request_appr = await client.post(
+            "/api/v1/applications/00000000-0000-0000-0000-000000000001/request-approval",
+            headers=headers,
+            json={
+                "application_version_id": "00000000-0000-0000-0000-000000000002",
+                "package_hash": "a" * 64,
+            },
+        )
+        assert request_appr.status_code == 403, request_appr.text
 
 
 @pytest.mark.asyncio
@@ -91,9 +184,11 @@ async def test_member_cannot_decide_approval_or_external_submit():
             organisation_id=org_id,
             role="member",
         )
-        await client.cookies.clear()
-        member = await login_session(
-            client, email="member-rbac@example.com", organisation_id=org_id
+        member = await _login_as(
+            client,
+            email="member-rbac@example.com",
+            organisation_id=org_id,
+            expected_role="member",
         )
         headers = csrf_headers(member["csrf_token"])
 
@@ -116,24 +211,16 @@ async def test_member_cannot_decide_approval_or_external_submit():
 
 
 @pytest.mark.asyncio
-async def test_viewer_cannot_freeze_version():
+async def test_founder_can_upload_document():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        founder = await _register_founder(client, "founder3@example.com", "RBAC Org 3")
-        org_id = founder["organisation_id"]
-        await _add_member(
-            email="viewer2@example.com",
-            organisation_id=org_id,
-            role="viewer",
-        )
-        await client.cookies.clear()
-        viewer = await login_session(
-            client, email="viewer2@example.com", organisation_id=org_id
-        )
-        headers = csrf_headers(viewer["csrf_token"])
+        founder = await _register_founder(client, "founder-ok@example.com", "RBAC Founder Org")
+        headers = csrf_headers(founder["csrf_token"])
         res = await client.post(
-            "/api/v1/applications/00000000-0000-0000-0000-000000000001/versions",
+            "/api/v1/documents",
             headers=headers,
-            json={},
+            files={"file": ("ok.txt", b"founder-upload", "text/plain")},
+            data={"category": "other"},
         )
-        assert res.status_code == 403, res.text
+        assert res.status_code in (200, 201), res.text
+        assert res.json().get("id")
