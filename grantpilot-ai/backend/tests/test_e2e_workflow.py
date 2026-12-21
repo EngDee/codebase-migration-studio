@@ -1,4 +1,6 @@
 """End-to-end fixture workflow: discover → verify → match → draft → freeze → approve → communicate."""
+import io
+
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -76,6 +78,24 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         assert created.status_code in (200, 201), created.text
         app_id = created.json()["id"]
 
+        # R3 contract: upload evidence and associate before draft/freeze
+        files = {"file": ("e2e-evidence.pdf", io.BytesIO(b"%PDF-1.4 e2e evidence"), "application/pdf")}
+        up = await client.post(
+            "/api/v1/documents",
+            headers=headers,
+            files=files,
+            data={"category": "registration"},
+        )
+        assert up.status_code == 200, up.text
+        doc_id = up.json()["id"]
+        assoc = await client.put(
+            f"/api/v1/applications/{app_id}/documents",
+            headers=headers,
+            json={"document_ids": [doc_id]},
+        )
+        assert assoc.status_code == 200, assoc.text
+        assert len(assoc.json()) == 1
+
         elig = await client.post(
             f"/api/v1/applications/{app_id}/run-eligibility", headers=headers
         )
@@ -89,11 +109,12 @@ async def test_fixture_e2e_discovery_to_approved_communication():
         freeze = await client.post(
             f"/api/v1/applications/{app_id}/versions",
             headers=headers,
-            json={"freeze_note": "e2e package", "document_ids": []},
+            json={"freeze_note": "e2e package"},
         )
         assert freeze.status_code == 200, freeze.text
-        version_id = freeze.json()["id"]
-        package_hash = freeze.json()["package_hash"]
+        version = freeze.json()
+        version_id = version["id"]
+        package_hash = version["package_hash"]
 
         subject = "Question about application process"
         msg_body = "Hello, we are preparing materials and would like to confirm documentation."
