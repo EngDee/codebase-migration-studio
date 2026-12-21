@@ -41,9 +41,10 @@ def _factory(engine):
 async def _seed_application_with_evidence(
     session: AsyncSession, org_id: str
 ) -> tuple[str, str, str]:
-    """Seed application + one document + one confirmed fact. Returns (app_id, doc_id, fact_id).
+    """Seed application + one document + association + confirmed fact.
 
-    Associations are created by freeze_application_version when document_ids is passed.
+    Returns (app_id, doc_id, fact_id). Associations must exist before freeze;
+    freeze never accepts document_ids or creates ApplicationDocument rows.
     """
     opp_id = str(uuid.uuid4())
     app_id = str(uuid.uuid4())
@@ -80,6 +81,20 @@ async def _seed_application_with_evidence(
             "org": org_id,
             "sk": f"{org_id}/evidence.pdf",
             "ch": "a" * 64,
+        },
+    )
+    # Required: saved association before freeze (R3)
+    await session.execute(
+        text(
+            "INSERT INTO application_documents "
+            "(id, organisation_id, application_id, document_id, role) "
+            "VALUES (:id, :org, :app, :doc, 'registration')"
+        ),
+        {
+            "id": str(uuid.uuid4()),
+            "org": org_id,
+            "app": app_id,
+            "doc": doc_id,
         },
     )
     await session.execute(
@@ -119,7 +134,6 @@ async def test_three_concurrent_freezes_versions_1_2_3(app_engine):
                 application=app,
                 organisation_id=org_id,
                 freeze_note=f"concurrent-{idx}",
-                document_ids=[doc_id],
             )
             await session.commit()
             return version.version_number
@@ -201,7 +215,6 @@ async def test_deliberate_rollback_leaves_no_partial_version(app_engine):
             application=app,
             organisation_id=org_id,
             freeze_note="will-rollback",
-            document_ids=[doc_id],
         )
         version_id = version.id
         # Child rows exist before rollback
