@@ -1,11 +1,11 @@
-"""HTTP path → organisation-role gate (S2A-FI-05).
+"""HTTP path → organisation-role mapping (S2A-FI-05).
 
-Runs after authentication populates request.state / dependency context is not
-available in pure ASGI middleware, so this middleware reuses the same session
-cookie auth path lightly for state-changing routes that need role checks.
+Authoritative enforcement is in deps.get_current_context via require_role after
+session authentication. match_operation returns None for unmatched paths so
+unknown routes never receive elevated permissions by accident.
 
-Prefer explicit require_role() in route bodies when practical; this gate is the
-fail-closed backstop for application workflow mutations.
+Middleware remains a non-authoritative backstop only when request.state.org_role
+is already present; it must not be treated as the security boundary.
 """
 from __future__ import annotations
 
@@ -19,12 +19,15 @@ from starlette.responses import JSONResponse, Response
 from app.rbac import normalize_role, role_allows
 
 # (method, path regex) -> operation key in ROLE_MATRIX
+# Paths use [^/]+ so empty segments never match.
 _RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("PUT", re.compile(r"^/api/v1/applications/[^/]+/documents$"), "evidence_associate"),
     ("POST", re.compile(r"^/api/v1/applications/[^/]+/versions$"), "application_freeze"),
     ("POST", re.compile(r"^/api/v1/applications/[^/]+/request-approval$"), "approval_request"),
     ("POST", re.compile(r"^/api/v1/applications/approvals/decide$"), "approval_decide"),
     ("POST", re.compile(r"^/api/v1/applications/[^/]+/external-submit$"), "external_submit_record"),
+    ("POST", re.compile(r"^/api/v1/applications/[^/]+/run-draft$"), "draft_edit"),
+    ("PUT", re.compile(r"^/api/v1/applications/[^/]+/draft$"), "draft_edit"),
     ("POST", re.compile(r"^/api/v1/documents/facts/[^/]+/confirm$"), "evidence_confirm"),
     ("POST", re.compile(r"^/api/v1/documents$"), "document_upload"),
     ("POST", re.compile(r"^/api/v1/billing/stripe/checkout$"), "billing_admin"),
@@ -34,18 +37,21 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
 
 
 def match_operation(method: str, path: str) -> str | None:
+    """Return ROLE_MATRIX operation for an exact method+path, else None."""
+    if not method or not path:
+        return None
+    # Strip query string if a full URL path+query is ever passed
+    path_only = path.split("?", 1)[0]
     for m, pattern, op in _RULES:
-        if method.upper() == m and pattern.match(path):
+        if method.upper() == m and pattern.match(path_only):
             return op
     return None
 
 
 class RbacGateMiddleware(BaseHTTPMiddleware):
-    """Deny restricted operations when request.state.role is insufficient.
+    """Non-authoritative backstop when request.state.org_role is already set.
 
-    Expects upstream auth dependency to have run is not guaranteed in middleware
-    order; therefore this middleware only enforces when request.state has role.
-    Route-level require_role remains authoritative for authenticated handlers.
+    Route dependency require_role remains the security boundary.
     """
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
@@ -55,7 +61,6 @@ class RbacGateMiddleware(BaseHTTPMiddleware):
 
         role = getattr(request.state, "org_role", None)
         if role is None:
-            # Auth not yet attached — let route dependency handle 401/403
             return await call_next(request)
 
         if not role_allows(role, op):
