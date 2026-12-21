@@ -8,7 +8,8 @@ Stage 2A R4: approval tokens bind to immutable application_version_id + package_
 - Application.status='approved' alone does not authorize external actions for a version.
 - R1: version.application_id must equal token/application_id; organisation equality required.
 - R4: decide_approval serializes concurrent decisions via SELECT FOR UPDATE on the token row.
-- At most one pending token per application/version/action.
+- S2A-FI-03: issue_approval_token rechecks application status after row lock.
+- S2A-FI-04: at most one pending token per application/version (any action).
 - Rejected decisions return the application to editable draft.
 """
 from __future__ import annotations
@@ -181,13 +182,9 @@ async def issue_approval_token(
 ) -> ApprovalToken:
     if action not in EXTERNAL_ACTIONS and action != "approve_application":
         raise HTTPException(status_code=400, detail="Unknown approval action")
-    if application.status not in ("draft", "pending_approval", "approved"):
-        raise HTTPException(
-            status_code=400,
-            detail="Application must be in draft or pending_approval to request approval",
-        )
 
-    # Serialize concurrent issuance on the application row
+    # Serialize concurrent issuance on the application row FIRST.
+    # S2A-FI-03: never authorize from a stale pre-lock ORM object.
     locked = await db.execute(
         select(Application)
         .where(
@@ -200,6 +197,13 @@ async def issue_approval_token(
     if not app_row:
         raise HTTPException(status_code=404, detail="Application not found")
 
+    # Recheck state after acquiring the authoritative lock
+    if app_row.status not in ("draft", "pending_approval", "approved"):
+        raise HTTPException(
+            status_code=400,
+            detail="Application must be in draft or pending_approval to request approval",
+        )
+
     version = await _require_version_binding(
         db,
         organisation_id=app_row.organisation_id,
@@ -208,11 +212,11 @@ async def issue_approval_token(
         package_hash=package_hash or "",
     )
 
+    # S2A-FI-04: one pending approval action per application/version (any action)
     existing_pending = await db.execute(
         select(ApprovalToken).where(
             ApprovalToken.application_id == app_row.id,
             ApprovalToken.organisation_id == app_row.organisation_id,
-            ApprovalToken.action == action,
             ApprovalToken.status == "pending",
             ApprovalToken.application_version_id == version.id,
         )
@@ -220,7 +224,10 @@ async def issue_approval_token(
     if existing_pending.scalars().first():
         raise HTTPException(
             status_code=400,
-            detail="A pending approval already exists for this application version and action",
+            detail=(
+                "A pending approval already exists for this application version; "
+                "decide or let it expire before requesting another action"
+            ),
         )
 
     if app_row.status == "draft":
@@ -316,14 +323,22 @@ async def decide_approval(
     row.decided_by = decided_by
     row.decided_at = datetime.now(timezone.utc)
 
-    app = await db.get(Application, row.application_id)
-    if app and app.organisation_id == organisation_id:
+    # Lock application row before status transition (authoritative)
+    app_result = await db.execute(
+        select(Application)
+        .where(
+            Application.id == row.application_id,
+            Application.organisation_id == organisation_id,
+        )
+        .with_for_update()
+    )
+    app = app_result.scalar_one_or_none()
+    if app:
         if decide == "approved":
             if app.status == "pending_approval":
                 assert_transition("pending_approval", "approved")
                 app.status = "approved"
         else:
-            # Preferred recovery: return to editable draft; rejected token stays audit-only
             if app.status == "pending_approval":
                 app.status = "draft"
             elif app.status in TRANSITIONS and "rejected" in TRANSITIONS[app.status]:
