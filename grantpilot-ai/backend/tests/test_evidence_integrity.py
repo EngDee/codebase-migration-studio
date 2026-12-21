@@ -156,6 +156,15 @@ async def test_proposal_evidence_survives_application_save_reload():
         assert app_res.status_code == 200, app_res.text
         app_id = app_res.json()["id"]
 
+        # Associate evidence before draft (R3 selection contract)
+        assoc = await client.put(
+            f"/api/v1/applications/{app_id}/documents",
+            headers=h,
+            json={"document_ids": [doc_id]},
+        )
+        assert assoc.status_code == 200, assoc.text
+        assert len(assoc.json()) == 1
+
         draft_res = await client.post(
             f"/api/v1/applications/{app_id}/run-draft", headers=h
         )

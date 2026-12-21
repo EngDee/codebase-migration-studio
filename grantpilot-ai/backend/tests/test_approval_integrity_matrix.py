@@ -7,12 +7,20 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
 
+from app import storage as storage_service
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
-from app.models import Application, ApplicationVersion, ApprovalToken, FundingOpportunity
+from app.models import (
+    Application,
+    ApplicationDocument,
+    ApplicationVersion,
+    ApprovalToken,
+    Document,
+    FundingOpportunity,
+)
 from app.services.application_versions import freeze_application_version
+from app.services.package_hash import content_hash_bytes
 from app.workflow import (
     consume_approval_for_external_action,
     decide_approval,
@@ -30,6 +38,8 @@ async def prepare_db():
 
 
 async def _seed(org_id: str, status: str = "draft") -> Application:
+    payload = b"matrix-evidence"
+    content_hash = content_hash_bytes(payload)
     async with SessionLocal() as db:
         opp = FundingOpportunity(
             title="Matrix Grant",
@@ -50,6 +60,27 @@ async def _seed(org_id: str, status: str = "draft") -> Application:
             quality_json='{"approved_for_pending": true}',
         )
         db.add(app)
+        await db.flush()
+        storage_key = f"{org_id}/{app.id}_matrix.pdf"
+        storage_service.get_backend().put_bytes(org_id, storage_key, payload, "application/pdf")
+        doc = Document(
+            organisation_id=org_id,
+            filename="matrix.pdf",
+            category="registration",
+            size_bytes=len(payload),
+            storage_key=storage_key,
+            content_hash=content_hash,
+        )
+        db.add(doc)
+        await db.flush()
+        db.add(
+            ApplicationDocument(
+                organisation_id=org_id,
+                application_id=app.id,
+                document_id=doc.id,
+                role="registration",
+            )
+        )
         await db.commit()
         await db.refresh(app)
         return app
@@ -114,7 +145,7 @@ async def test_tampered_snapshot_fails_decide_and_consume():
         async with SessionLocal() as db:
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             token = await issue_approval_token(
                 db,
@@ -147,7 +178,7 @@ async def test_tampered_snapshot_fails_decide_and_consume():
             app_row = await db.get(Application, application.id)
             app_row.status = "draft"
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             token = await issue_approval_token(
                 db,
@@ -188,7 +219,7 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
         async with SessionLocal() as db:
             app_row = await db.get(Application, application.id)
             v1 = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             await db.commit()
 
@@ -247,8 +278,11 @@ async def test_wrong_version_hash_expired_double_and_newer_version():
                 )
 
             # Newer version does not authorize old token under new binding
+            # (status is approved — freeze requires draft; reset for second freeze)
+            app_row.status = "draft"
+            await db.flush()
             v2 = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             await db.commit()
             assert v2.version_number == v1.version_number + 1
@@ -296,7 +330,7 @@ async def test_expired_token_rejected_at_consume():
         async with SessionLocal() as db:
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             token = await issue_approval_token(
                 db,
@@ -333,7 +367,7 @@ async def test_concurrent_consumers_only_one_succeeds():
         async with SessionLocal() as db:
             app_row = await db.get(Application, application.id)
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[]
+                db, application=app_row, organisation_id=org_id
             )
             token = await issue_approval_token(
                 db,
