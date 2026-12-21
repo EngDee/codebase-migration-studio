@@ -19,7 +19,9 @@ IMMUTABLE_TABLES = (
     "audit_events",
 )
 
-SENSITIVE_WORKER_DENY = (
+# Worker must not read sessions or audit streams; version mutation surfaces denied.
+SENSITIVE_WORKER_DENY_SELECT = ("auth_sessions", "audit_events")
+SENSITIVE_WORKER_DENY_MUTATE = (
     "auth_sessions",
     "audit_events",
     "application_versions",
@@ -52,6 +54,11 @@ async def _role_attrs(conn: AsyncConnection, role_name: str) -> dict[str, Any]:
         "nosuperuser": not bool(row["rolsuper"]),
         "nobypassrls": not bool(row["rolbypassrls"]),
     }
+
+
+async def _current_user(conn: AsyncConnection) -> str | None:
+    row = (await conn.execute(text("SELECT current_user AS u"))).mappings().first()
+    return row["u"] if row else None
 
 
 async def _table_owner(conn: AsyncConnection, table: str) -> str | None:
@@ -123,22 +130,17 @@ async def check_runtime_role(
                     issues.append(f"{label} role has {priv} on {table}")
 
     if deny_sensitive:
-        for table in SENSITIVE_WORKER_DENY:
-            for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
-                # Worker may SELECT outbox only; deny sessions/audit/version mutation surfaces
-                if table.startswith("application_version") and priv == "SELECT":
-                    continue
-                if table == "audit_events" and priv == "SELECT":
-                    # optional read still discouraged for worker
-                    has = await _has_privilege(conn, role_name, table, priv)
-                    if has and priv != "SELECT":
-                        issues.append(f"{label} role has {priv} on {table}")
-                    continue
+        for table in SENSITIVE_WORKER_DENY_SELECT:
+            has = await _has_privilege(conn, role_name, table, "SELECT")
+            privileges.setdefault(table, {})["SELECT"] = has
+            if has:
+                issues.append(f"{label} role has SELECT on {table}")
+        for table in SENSITIVE_WORKER_DENY_MUTATE:
+            for priv in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"):
                 has = await _has_privilege(conn, role_name, table, priv)
-                if has and priv in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"):
-                    issues.append(f"{label} role has {priv} on sensitive table {table}")
-                if table == "auth_sessions" and has:
-                    issues.append(f"{label} role must not access auth_sessions ({priv})")
+                privileges.setdefault(table, {})[priv] = has
+                if has:
+                    issues.append(f"{label} role has {priv} on {table}")
 
     return {
         "label": label,
@@ -167,9 +169,18 @@ async def run_production_preflight(
         }
 
     async with engine.connect() as conn:
+        connected_as = await _current_user(conn)
+        # Prefer verifying the actual connected identity when it matches api_role
+        effective_api = api_role
+        if connected_as and connected_as != api_role:
+            # Still check configured api_role; note mismatch
+            api_mismatch = f"connected as '{connected_as}' but api_role configured as '{api_role}'"
+        else:
+            api_mismatch = None
+
         api = await check_runtime_role(
             conn,
-            role_name=api_role,
+            role_name=effective_api,
             label="api",
             migration_role=migration_role,
             deny_mutate_immutable=True,
@@ -184,30 +195,45 @@ async def run_production_preflight(
             deny_sensitive=True,
         )
 
-        # RLS enabled on tenant tables (spot-check)
         rls_rows = (
             await conn.execute(
                 text(
                     """
-                    SELECT c.relname, c.relrowsecurity
+                    SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
                     FROM pg_class c
                     JOIN pg_namespace n ON n.oid = c.relnamespace
                     WHERE n.nspname = 'public'
-                      AND c.relname IN ('applications', 'documents', 'application_versions')
+                      AND c.relname IN (
+                        'applications', 'documents', 'application_versions',
+                        'application_version_documents', 'application_version_facts'
+                      )
                     """
                 )
             )
         ).mappings().all()
-        rls = {r["relname"]: bool(r["relrowsecurity"]) for r in rls_rows}
-        rls_issues = [t for t, on in rls.items() if not on]
+        rls = {
+            r["relname"]: {
+                "row_security": bool(r["relrowsecurity"]),
+                "force_row_security": bool(r["relforcerowsecurity"]),
+            }
+            for r in rls_rows
+        }
+        rls_issues = [
+            t
+            for t, flags in rls.items()
+            if not flags.get("row_security")
+        ]
 
         issues = list(api.get("issues") or []) + list(worker.get("issues") or [])
+        if api_mismatch:
+            issues.append(api_mismatch)
         if rls_issues:
             issues.append(f"RLS not enabled on: {', '.join(rls_issues)}")
 
         return {
             "ok": len(issues) == 0,
             "skipped": False,
+            "connected_as": connected_as,
             "api": api,
             "worker": worker,
             "rls": rls,
