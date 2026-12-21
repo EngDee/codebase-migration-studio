@@ -1,4 +1,5 @@
 """Safety invariants + founder notification + worker gates."""
+import io
 import os
 
 import pytest
@@ -69,11 +70,40 @@ async def _client() -> tuple[AsyncClient, dict[str, str]]:
     return client, headers
 
 
+async def _associate_evidence(
+    client: AsyncClient, headers: dict[str, str], app_id: str
+) -> str:
+    """Upload one document and associate it with the application."""
+    files = {
+        "file": (
+            "safety.pdf",
+            io.BytesIO(b"%PDF-1.4 safety evidence package"),
+            "application/pdf",
+        )
+    }
+    up = await client.post(
+        "/api/v1/documents",
+        headers=headers,
+        files=files,
+        data={"category": "registration"},
+    )
+    assert up.status_code == 200, up.text
+    doc_id = up.json()["id"]
+    assoc = await client.put(
+        f"/api/v1/applications/{app_id}/documents",
+        headers=headers,
+        json={"document_ids": [doc_id]},
+    )
+    assert assoc.status_code == 200, assoc.text
+    assert len(assoc.json()) == 1
+    return doc_id
+
+
 async def _freeze(client: AsyncClient, headers: dict[str, str], app_id: str) -> tuple[str, str]:
     freeze = await client.post(
         f"/api/v1/applications/{app_id}/versions",
         headers=headers,
-        json={"freeze_note": "safety package", "document_ids": []},
+        json={"freeze_note": "safety package"},
     )
     assert freeze.status_code == 200, freeze.text
     body = freeze.json()
@@ -114,7 +144,9 @@ async def test_request_approval_notifies_founder():
         )
         app_id = created.json()["id"]
         await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
-        await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+        await _associate_evidence(client, headers, app_id)
+        draft = await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+        assert draft.status_code == 200, draft.text
         version_id, package_hash = await _freeze(client, headers, app_id)
         req = await client.post(
             f"/api/v1/applications/{app_id}/request-approval",
@@ -173,7 +205,9 @@ async def test_follow_up_after_approved_token():
         )
         app_id = created.json()["id"]
         await client.post(f"/api/v1/applications/{app_id}/run-eligibility", headers=headers)
-        await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+        await _associate_evidence(client, headers, app_id)
+        draft = await client.post(f"/api/v1/applications/{app_id}/run-draft", headers=headers)
+        assert draft.status_code == 200, draft.text
         version_id, package_hash = await _freeze(client, headers, app_id)
         subject = "Follow up on our application"
         body = "We wanted to share additional context about our cooperative."

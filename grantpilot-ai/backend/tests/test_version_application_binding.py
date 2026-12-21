@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app import storage as storage_service
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app as fastapi_app
-from app.models import Application, ApprovalToken, Document, FundingOpportunity
+from app.models import Application, ApplicationDocument, ApprovalToken, Document, FundingOpportunity
 from app.services.application_versions import freeze_application_version
 from app.services.package_hash import content_hash_bytes
 from app.workflow import decide_approval, issue_approval_token
@@ -63,6 +63,15 @@ async def _seed(org_id: str, title: str = "A") -> tuple[str, str]:
             content_hash=content_hash,
         )
         db.add(doc)
+        await db.flush()
+        db.add(
+            ApplicationDocument(
+                organisation_id=org_id,
+                application_id=application.id,
+                document_id=doc.id,
+                role="registration",
+            )
+        )
         await db.commit()
         await db.refresh(application)
         await db.refresh(doc)
@@ -83,10 +92,10 @@ async def test_decide_rejects_version_from_different_application_same_org():
             app1 = await db.get(Application, app1_id)
             app2 = await db.get(Application, app2_id)
             v1 = await freeze_application_version(
-                db, application=app1, organisation_id=org_id, document_ids=[doc1]
+                db, application=app1, organisation_id=org_id
             )
             v2 = await freeze_application_version(
-                db, application=app2, organisation_id=org_id, document_ids=[doc2]
+                db, application=app2, organisation_id=org_id
             )
             # Token for app1 but try to bind app2's version id (simulate tamper)
             token = await issue_approval_token(
@@ -136,7 +145,7 @@ async def test_concurrent_decide_only_one_succeeds():
         async with SessionLocal() as db:
             app_row = await db.get(Application, app_id)
             version = await freeze_application_version(
-                db, application=app_row, organisation_id=org_id, document_ids=[doc_id]
+                db, application=app_row, organisation_id=org_id
             )
             token = await issue_approval_token(
                 db,
