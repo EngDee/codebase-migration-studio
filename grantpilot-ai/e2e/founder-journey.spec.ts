@@ -164,7 +164,37 @@ test.describe("Founder journey", () => {
     await page.getByTestId("run-eligibility").click();
     await expect(page.getByTestId("eligibility-panel")).toBeVisible({ timeout: 20_000 });
 
+    // Stage 2A R3: draft/freeze require application-scoped evidence associations.
+    // Org upload alone is insufficient — associate via evidence selection UI.
+    await expect(page.getByTestId("evidence-selection")).toBeVisible();
+    await expect(page.getByTestId("evidence-doc-list")).toBeVisible({ timeout: 15_000 });
+    const evidenceCheckbox = page.locator('[data-testid="evidence-doc-list"] input[type="checkbox"]').first();
+    await expect(evidenceCheckbox).toBeVisible();
+    await evidenceCheckbox.check();
+
+    const associateWait = page.waitForResponse(
+      (r) =>
+        r.url().includes("/documents") &&
+        r.url().includes("/applications/") &&
+        r.request().method() === "PUT",
+      { timeout: 20_000 },
+    );
+    await page.getByTestId("save-evidence-selection").click();
+    const associateRes = await associateWait;
+    expect(associateRes.status(), await associateRes.text().catch(() => "")).toBe(200);
+    const associated = (await associateRes.json()) as { id: string }[];
+    expect(associated.length, "must associate at least one document").toBeGreaterThanOrEqual(1);
+    await expect(page.getByText(/Evidence selection saved/i)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 selected/);
+    await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 saved on application/);
+
+    const draftWait = page.waitForResponse(
+      (r) => r.url().includes("/run-draft") && r.request().method() === "POST",
+      { timeout: 30_000 },
+    );
     await page.getByTestId("run-draft").click();
+    const draftRes = await draftWait;
+    expect(draftRes.status(), await draftRes.text().catch(() => "")).toBe(200);
     await expect(page.getByTestId("proposal-editor")).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId("proposal-editor")).toContainText(/PVT-E2E-2026/);
 
