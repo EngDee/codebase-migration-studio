@@ -15,8 +15,9 @@ from app.models import (
     ApprovalToken,
 )
 from app.services.application_evidence import load_evidence_for_fingerprint
-from app.services.application_versions import get_version, lock_application
+from app.services.application_versions import get_version, lock_application, verify_version_hash
 from app.services.evidence_fingerprint import fingerprint_from_draft
+from app.services.evidence_object_integrity import verify_evidence_objects
 
 
 def assert_draft_editable(app: Application) -> None:
@@ -83,7 +84,11 @@ async def build_immutable_approval_preview(
     app: Application,
     safe_http_url,
 ) -> dict[str, Any]:
-    """Build approval preview from frozen version when a pending token exists."""
+    """Build approval preview from frozen version when a pending token exists.
+
+    S2A-FI-02: recompute package manifest hash and verify evidence object bytes
+    before presenting the frozen package. Reject tampered/missing evidence.
+    """
     pending_tokens = list(
         (
             await db.execute(
@@ -98,6 +103,7 @@ async def build_immutable_approval_preview(
 
     warnings: list[str] = []
     frozen_block: dict[str, Any] | None = None
+    integrity: dict[str, Any] | None = None
 
     if pending_tokens:
         token = pending_tokens[0]
@@ -119,6 +125,48 @@ async def build_immutable_approval_preview(
                 status_code=400,
                 detail="Pending approval package_hash does not match frozen version",
             )
+
+        # Recompute frozen manifest hash before constructing preview
+        manifest = await verify_version_hash(
+            db, version_id=version.id, organisation_id=organisation_id
+        )
+        if not manifest.get("matches"):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Frozen package manifest hash verification failed; "
+                    "preview refused — re-freeze required"
+                ),
+            )
+
+        objects = await verify_evidence_objects(
+            db, version_id=version.id, organisation_id=organisation_id
+        )
+        if not objects.get("all_match", False):
+            bad = [
+                d
+                for d in (objects.get("documents") or [])
+                if not d.get("matches")
+            ]
+            detail_parts = [
+                f"{d.get('filename') or d.get('document_id')}:{d.get('status')}"
+                for d in bad
+            ] or ["unknown mismatch"]
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Evidence object integrity failed during preview; "
+                    + "; ".join(detail_parts)
+                ),
+            )
+
+        integrity = {
+            "manifest_matches": True,
+            "objects_match": True,
+            "stored_package_hash": version.package_hash,
+            "recomputed_package_hash": manifest.get("recomputed_package_hash"),
+            "integrity_status": "ok",
+        }
 
         def _loads(raw: str | None) -> Any:
             if not raw:
@@ -194,6 +242,7 @@ async def build_immutable_approval_preview(
         "application_id": app.id,
         "status": app.status,
         "frozen": frozen_block,
+        "integrity": integrity,
         "warnings": warnings,
         "pending_approvals": [
             {
@@ -206,7 +255,6 @@ async def build_immutable_approval_preview(
             for t in pending_tokens
         ],
         "action_being_approved": pending_tokens[0].action if pending_tokens else "external_submit",
-        # When frozen is present, these mutable fields are informational only
         "mutable_status_note": (
             "Mutable application fields are omitted while a pending approval is active; "
             "use frozen.* for the package under review."
