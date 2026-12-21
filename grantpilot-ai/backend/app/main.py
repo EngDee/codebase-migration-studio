@@ -1,14 +1,20 @@
 from contextlib import asynccontextmanager
+import logging
 import os
+from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import create_api_router
 from app.config import get_settings
-from app.db import init_db
+from app.db import engine, init_db
 from app.middleware.rate_limit import RateLimitMiddleware
+from app.middleware.rbac_gate import RbacGateMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
+from app.services.db_preflight import run_production_preflight
+
+logger = logging.getLogger("grantpilot.startup")
 
 
 def _should_create_schema_on_startup() -> bool:
@@ -22,10 +28,58 @@ def _should_create_schema_on_startup() -> bool:
     return env in ("development", "test", "dev")
 
 
+def _role_from_dsn(url: str) -> str | None:
+    try:
+        parsed = urlparse(url.replace("postgresql+asyncpg://", "postgresql://", 1))
+        return parsed.username
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _run_startup_preflight() -> None:
+    settings = get_settings()
+    env = settings.normalized_env()
+    if env != "production":
+        return
+    if engine.dialect.name != "postgresql":
+        raise RuntimeError("Production requires PostgreSQL")
+
+    api_role = _role_from_dsn(settings.GRANTPILOT_DATABASE_URL)
+    worker_role = _role_from_dsn(settings.worker_database_url())
+    migration_role = (
+        os.getenv("GRANTPILOT_MIGRATION_DB_ROLE")
+        or os.getenv("GRANTPILOT_MIGRATION_ROLE")
+        or None
+    )
+    if not api_role or not worker_role:
+        raise RuntimeError(
+            "Production preflight: cannot derive API/worker roles from database URLs"
+        )
+
+    result = await run_production_preflight(
+        engine,
+        api_role=api_role,
+        worker_role=worker_role,
+        migration_role=migration_role,
+    )
+    if result.get("skipped"):
+        return
+    if not result.get("ok"):
+        issues = "; ".join(result.get("issues") or ["unknown preflight failure"])
+        logger.error("Production DB preflight failed: %s", issues)
+        raise RuntimeError(f"Production DB preflight failed: {issues}")
+    logger.info(
+        "Production DB preflight ok (api=%s worker=%s)",
+        api_role,
+        worker_role,
+    )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if _should_create_schema_on_startup():
         await init_db()
+    await _run_startup_preflight()
     yield
 
 
@@ -45,6 +99,7 @@ def create_app() -> FastAPI:
     )
 
     application.add_middleware(SecurityHeadersMiddleware)
+    application.add_middleware(RbacGateMiddleware)
 
     application.add_middleware(
         CORSMiddleware,
