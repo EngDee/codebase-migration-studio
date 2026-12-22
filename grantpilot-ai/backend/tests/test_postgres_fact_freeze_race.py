@@ -10,7 +10,7 @@ import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.models import Application, ApplicationVersion, ApplicationVersionFact, ApprovalToken
+from app.models import Application, ApplicationVersionFact, ApprovalToken
 from app.services.application_versions import freeze_application_version
 from app.workflow import issue_approval_token
 
@@ -153,6 +153,97 @@ async def test_confirm_then_freeze_sees_confirmed_fact(app_engine):
         assert len(facts) == 1
         assert facts[0].document_fact_id == fact_id
         assert facts[0].fact_value == "REG-1"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_confirm_and_freeze_consistent_snapshot(app_engine):
+    """True concurrent confirm ∥ freeze: frozen snapshot is consistent with lock order.
+
+    Both paths serialize on the application row (FOR UPDATE).
+    Outcomes after both commit:
+    - If confirm wins first: frozen version includes the confirmed fact.
+    - If freeze wins first: frozen version has zero facts (fact was still pending);
+      live document_facts becomes confirmed afterward.
+    Never: partial/orphan AVF rows or a frozen fact whose live status was never confirmed
+    at snapshot time beyond these two serializations.
+    """
+    factory = _factory(app_engine)
+    org_id = str(uuid.uuid4())
+    async with factory() as session:
+        await session.execute(
+            text("SELECT set_config('app.current_org_id', :org, false)"),
+            {"org": org_id},
+        )
+        app_id, doc_id, fact_id = await _seed(session, org_id)
+
+    async def confirm():
+        async with factory() as session:
+            await session.execute(
+                text("SELECT set_config('app.current_org_id', :org, false)"),
+                {"org": org_id},
+            )
+            await session.execute(
+                text("SELECT id FROM applications WHERE id = :id FOR UPDATE"),
+                {"id": app_id},
+            )
+            await session.execute(
+                text(
+                    "UPDATE document_facts SET status = 'confirmed' "
+                    "WHERE id = :id AND organisation_id = :org"
+                ),
+                {"id": fact_id, "org": org_id},
+            )
+            await session.commit()
+            return "confirmed"
+
+    async def freeze():
+        async with factory() as session:
+            await session.execute(
+                text("SELECT set_config('app.current_org_id', :org, false)"),
+                {"org": org_id},
+            )
+            app = await session.get(Application, app_id)
+            version = await freeze_application_version(
+                session, application=app, organisation_id=org_id
+            )
+            await session.commit()
+            return version.id
+
+    confirm_result, version_id = await asyncio.gather(confirm(), freeze())
+    assert confirm_result == "confirmed"
+    assert version_id
+
+    async with factory() as session:
+        await session.execute(
+            text("SELECT set_config('app.current_org_id', :org, false)"),
+            {"org": org_id},
+        )
+        live = (
+            await session.execute(
+                text(
+                    "SELECT status FROM document_facts "
+                    "WHERE id = :id AND organisation_id = :org"
+                ),
+                {"id": fact_id, "org": org_id},
+            )
+        ).scalar_one()
+        assert live == "confirmed"
+
+        facts = list(
+            (
+                await session.execute(
+                    select(ApplicationVersionFact).where(
+                        ApplicationVersionFact.version_id == version_id
+                    )
+                )
+            ).scalars().all()
+        )
+        # Exactly one of the two serializations: include confirmed fact, or empty snapshot.
+        assert len(facts) in (0, 1), facts
+        if len(facts) == 1:
+            assert facts[0].document_fact_id == fact_id
+            assert facts[0].fact_value == "REG-1"
+            assert facts[0].document_id == doc_id
 
 
 @pytest.mark.asyncio
