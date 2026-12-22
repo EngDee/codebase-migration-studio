@@ -9,7 +9,15 @@ const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_U
  * S2A-FI-07 regression: delayed documents response for application A must not
  * overwrite application B after the founder switches applications.
  *
+ * Sequencing is deterministic:
+ * 1. Route handler signals when GET for A is intercepted
+ * 2. A remains held on a release promise
+ * 3. Only after interception is observed do we switch to B
+ * 4. B completes; then A is released
+ * 5. B's evidence must remain
+ *
  * Without the generation guard this test fails (A's late payload overwrites B).
+ * See also src/generationGuard.ts pure proof (unguarded vs guarded).
  */
 test.describe("Stale evidence load (FI-07)", () => {
   test("late response for app A does not overwrite app B evidence", async ({ page }) => {
@@ -117,10 +125,17 @@ test.describe("Stale evidence load (FI-07)", () => {
     const idA = appA.id as string;
     const idB = appB.id as string;
 
+    // Deterministic hold: signal when A enters the route handler; release separately.
     let releaseA: (() => void) | null = null;
-    const aGate = new Promise<void>((resolve) => {
+    const aReleaseGate = new Promise<void>((resolve) => {
       releaseA = resolve;
     });
+
+    let signalAIntercepted: (() => void) | null = null;
+    const aIntercepted = new Promise<void>((resolve) => {
+      signalAIntercepted = resolve;
+    });
+    let aInterceptCount = 0;
 
     await page.route("**/api/v1/applications/*/documents", async (route: Route) => {
       if (route.request().method() !== "GET") {
@@ -129,25 +144,47 @@ test.describe("Stale evidence load (FI-07)", () => {
       }
       const url = route.request().url();
       if (url.includes(idA)) {
-        await aGate;
+        aInterceptCount += 1;
+        signalAIntercepted?.();
+        await aReleaseGate;
         await route.continue();
         return;
       }
       await route.continue();
     });
 
-    // Switch to A (starts delayed load), then to B (completes first).
+    // 1) Click A so its documents GET is issued and intercepted.
     await page.getByTestId(`select-application-${idA}`).click();
+
+    // 2) Await interception of A before switching (finite timeout).
+    await expect
+      .poll(() => aInterceptCount, {
+        timeout: 15_000,
+        message: "GET documents for application A was never intercepted",
+      })
+      .toBeGreaterThanOrEqual(1);
+    await aIntercepted;
+
+    // 3) Only then switch to B; B must complete while A is still held.
     await page.getByTestId(`select-application-${idB}`).click();
 
     await expect(page.getByTestId(`evidence-doc-${docB.id}`)).toBeChecked({ timeout: 20_000 });
+    await expect(page.getByTestId(`evidence-doc-${docA.id}`)).not.toBeChecked();
     await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 saved on application/i);
 
+    // Snapshot B selection before releasing A.
+    const selectedBeforeRelease = await page.getByTestId("evidence-selected-count").textContent();
+
+    // 4) Release A — late payload must not overwrite B.
     releaseA?.();
     await page.waitForTimeout(1500);
 
     await expect(page.getByTestId(`evidence-doc-${docB.id}`)).toBeChecked();
     await expect(page.getByTestId(`evidence-doc-${docA.id}`)).not.toBeChecked();
+    await expect(page.getByTestId("evidence-selected-count")).toHaveText(selectedBeforeRelease || "");
     await expect(page.getByTestId("evidence-selected-count")).toContainText(/1 saved on application/i);
+
+    // Explicit proof for the report: A was intercepted before B switch.
+    expect(aInterceptCount, "A must have been intercepted before switching to B").toBeGreaterThanOrEqual(1);
   });
 });
