@@ -28,9 +28,8 @@ TENANT_RLS_TABLES = (
     "application_version_facts",
 )
 
-# FORCE RLS is preferred for tenant tables but not universally required when the
-# table owner is never a BYPASSRLS runtime role. We require RLS enabled; FORCE
-# is reported and recommended.
+# Global FORCE RLS is not required when runtime roles never own tenant tables.
+# Ownership of a tenant RLS table by API/worker *does* require FORCE RLS.
 REQUIRE_FORCE_RLS = False
 
 SENSITIVE_WORKER_DENY_SELECT = ("auth_sessions", "audit_events")
@@ -49,6 +48,36 @@ def role_from_dsn(url: str) -> str | None:
         return parsed.username
     except Exception:  # noqa: BLE001
         return None
+
+
+def evaluate_tenant_ownership(
+    *,
+    label: str,
+    role_name: str,
+    ownership: dict[str, str | None],
+    rls: dict[str, dict[str, bool]],
+) -> list[str]:
+    """Reject runtime ownership of tenant RLS tables unless FORCE RLS is on.
+
+    Pure function for unit tests and production preflight.
+    """
+    issues: list[str] = []
+    for table in TENANT_RLS_TABLES:
+        owner = ownership.get(table)
+        if not owner or owner != role_name:
+            continue
+        flags = rls.get(table) or {}
+        force = bool(flags.get("force_row_security"))
+        row_sec = bool(flags.get("row_security"))
+        if not row_sec:
+            issues.append(
+                f"{label} role owns tenant table {table} but RLS is not enabled"
+            )
+        elif not force:
+            issues.append(
+                f"{label} role owns tenant table {table} without FORCE ROW LEVEL SECURITY"
+            )
+    return issues
 
 
 async def _role_attrs(conn: AsyncConnection, role_name: str) -> dict[str, Any]:
@@ -111,6 +140,15 @@ async def _has_privilege(
     return bool(row and row["ok"])
 
 
+async def _collect_ownership(
+    conn: AsyncConnection, tables: tuple[str, ...]
+) -> dict[str, str | None]:
+    ownership: dict[str, str | None] = {}
+    for table in tables:
+        ownership[table] = await _table_owner(conn, table)
+    return ownership
+
+
 async def check_runtime_role(
     conn: AsyncConnection,
     *,
@@ -120,6 +158,7 @@ async def check_runtime_role(
     deny_mutate_immutable: bool = True,
     deny_sensitive: bool = False,
     expect_connected_as: str | None = None,
+    rls: dict[str, dict[str, bool]] | None = None,
 ) -> dict[str, Any]:
     issues: list[str] = []
     connected_as = await _current_user(conn)
@@ -149,12 +188,24 @@ async def check_runtime_role(
     if migration_role and connected_as == migration_role:
         issues.append(f"{label} connected identity is migration role '{migration_role}'")
 
-    ownership: dict[str, str | None] = {}
-    for table in IMMUTABLE_TABLES:
-        owner = await _table_owner(conn, table)
-        ownership[table] = owner
+    # Ownership: immutable tables must never be owned by runtime roles.
+    ownership_immutable = await _collect_ownership(conn, IMMUTABLE_TABLES)
+    for table, owner in ownership_immutable.items():
         if owner and owner == role_name:
             issues.append(f"{label} role owns immutable table {table}")
+
+    # Ownership: every tenant RLS table — runtime owner requires FORCE RLS.
+    ownership_tenant = await _collect_ownership(conn, TENANT_RLS_TABLES)
+    ownership = {**ownership_immutable, **ownership_tenant}
+    if rls is not None:
+        issues.extend(
+            evaluate_tenant_ownership(
+                label=label,
+                role_name=role_name,
+                ownership=ownership_tenant,
+                rls=rls,
+            )
+        )
 
     privileges: dict[str, dict[str, bool]] = {}
     if deny_mutate_immutable:
@@ -245,6 +296,8 @@ async def run_production_preflight(
     issues: list[str] = []
 
     async with engine.connect() as api_conn:
+        rls, rls_issues = await _check_rls(api_conn)
+        issues.extend(rls_issues)
         api = await check_runtime_role(
             api_conn,
             role_name=api_role,
@@ -253,16 +306,18 @@ async def run_production_preflight(
             deny_mutate_immutable=True,
             deny_sensitive=False,
             expect_connected_as=api_role,
+            rls=rls,
         )
-        rls, rls_issues = await _check_rls(api_conn)
         issues.extend(api.get("issues") or [])
-        issues.extend(rls_issues)
 
     worker: dict[str, Any]
     if worker_database_url:
         worker_engine = create_async_engine(worker_database_url, echo=False, pool_size=1)
         try:
             async with worker_engine.connect() as worker_conn:
+                # Re-read RLS flags on worker connection (same catalog expected).
+                worker_rls, worker_rls_issues = await _check_rls(worker_conn)
+                issues.extend(worker_rls_issues)
                 worker = await check_runtime_role(
                     worker_conn,
                     role_name=worker_role,
@@ -271,6 +326,7 @@ async def run_production_preflight(
                     deny_mutate_immutable=True,
                     deny_sensitive=True,
                     expect_connected_as=worker_role,
+                    rls=worker_rls,
                 )
                 issues.extend(worker.get("issues") or [])
         except Exception as exc:  # noqa: BLE001
@@ -284,7 +340,6 @@ async def run_production_preflight(
         finally:
             await worker_engine.dispose()
     else:
-        # Fallback: inspect worker role attributes via API connection (weaker).
         async with engine.connect() as api_conn:
             worker = await check_runtime_role(
                 api_conn,
@@ -293,6 +348,7 @@ async def run_production_preflight(
                 migration_role=migration_role,
                 deny_mutate_immutable=True,
                 deny_sensitive=True,
+                rls=rls,
             )
             issues.extend(worker.get("issues") or [])
             issues.append("worker DSN not provided; worker identity not independently connected")
