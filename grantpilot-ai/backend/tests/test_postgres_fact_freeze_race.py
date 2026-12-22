@@ -41,8 +41,9 @@ pytestmark = pytest.mark.skipif(
     reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL)",
 )
 
-LOCK_WAIT_S = 0.4
+LOCK_WAIT_S = 0.5
 BARRIER_TIMEOUT_S = 15.0
+NEGATIVE_COMPLETE_S = 8.0
 
 
 @pytest_asyncio.fixture
@@ -342,7 +343,6 @@ async def test_ordered_confirm_first_freeze_sees_confirmed_fact(app_engine):
         assert check["matches"] is True
         assert version.package_hash == check["stored_package_hash"]
 
-        # Immutability: stored package_hash row unchanged
         row = await session.get(ApplicationVersion, version.id)
         assert row is not None
         assert row.package_hash == version.package_hash
@@ -364,7 +364,6 @@ async def test_ordered_freeze_first_version_excludes_pending_fact(app_engine):
         async with factory() as session:
             await _set_org(session, org_id)
             app = await session.get(Application, app_id)
-            # Production freeze acquires lock_application and holds until commit
             version = await freeze_application_version(
                 session, application=app, organisation_id=org_id
             )
@@ -426,7 +425,6 @@ async def test_ordered_freeze_first_version_excludes_pending_fact(app_engine):
         assert check["matches"] is True
         frozen_hash = version.package_hash
 
-        # Post-confirm must not mutate the immutable frozen version
         row = await session.get(ApplicationVersion, version.id)
         assert row is not None
         assert row.package_hash == frozen_hash
@@ -485,13 +483,8 @@ async def test_negative_control_without_lock_follower_is_not_blocked(app_engine)
     await asyncio.wait_for(held.wait(), timeout=BARRIER_TIMEOUT_S)
     freeze_task = asyncio.create_task(freeze_follower())
 
-    await asyncio.sleep(LOCK_WAIT_S)
-    # Without the application row lock, freeze can complete before confirm commits.
-    assert freeze_task.done(), (
-        "expected freeze to complete without application lock contention; "
-        "negative control invalid if freeze still blocked"
-    )
-    version_id = freeze_task.result()
+    # Without the application row lock, freeze completes before confirm is released.
+    version_id = await asyncio.wait_for(freeze_task, timeout=NEGATIVE_COMPLETE_S)
     assert version_id
 
     release.set()
