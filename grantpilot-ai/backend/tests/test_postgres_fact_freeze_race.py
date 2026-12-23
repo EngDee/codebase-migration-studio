@@ -28,6 +28,7 @@ from app.models import (
     ApprovalToken,
     DocumentFact,
 )
+from app.services import application_versions as av_mod
 from app.services.application_versions import (
     freeze_application_version,
     lock_application,
@@ -349,7 +350,13 @@ async def test_concurrent_confirm_and_freeze_consistent_snapshot(app_engine):
 
 @pytest.mark.asyncio
 async def test_ordered_confirm_first_freeze_sees_confirmed_fact(app_engine, monitor_engine):
-    """Forced confirm→freeze: freeze reaches lock_application and waits on PG lock."""
+    """Forced confirm→freeze: freeze_application_version's own lock waits on PG.
+
+    follower_ready is set by a wrapper around the lock_application symbol that
+    freeze_application_version resolves in app.services.application_versions.
+    The follower does not call lock_application itself. PostgreSQL monitoring
+    is still required to prove the follower is waiting on a row lock.
+    """
     factory = _factory(app_engine)
     org_id = str(uuid.uuid4())
     follower_name = f"gp_freeze_follower_{uuid.uuid4().hex[:8]}"
@@ -360,6 +367,11 @@ async def test_ordered_confirm_first_freeze_sees_confirmed_fact(app_engine, moni
     held = asyncio.Event()
     release = asyncio.Event()
     follower_ready = asyncio.Event()
+    original_lock = av_mod.lock_application
+
+    async def _instrumented_lock(*args, **kwargs):
+        follower_ready.set()
+        return await original_lock(*args, **kwargs)
 
     async def confirm_leader():
         async with factory() as session:
@@ -376,24 +388,33 @@ async def test_ordered_confirm_first_freeze_sees_confirmed_fact(app_engine, moni
 
     async def freeze_follower():
         await asyncio.wait_for(held.wait(), timeout=BARRIER_TIMEOUT_S)
-        async with factory() as session:
-            await _set_org(session, org_id)
-            await _set_application_name(session, follower_name)
-            # Follower readiness: immediately before production lock_application.
-            follower_ready.set()
-            await lock_application(session, app_id, org_id)
-            app = await session.get(Application, app_id)
-            version = await freeze_application_version(
-                session, application=app, organisation_id=org_id
-            )
-            await session.commit()
-            return version
+        # Patch the symbol freeze_application_version calls, not a test-side lock.
+        av_mod.lock_application = _instrumented_lock
+        try:
+            async with factory() as session:
+                await _set_org(session, org_id)
+                await _set_application_name(session, follower_name)
+                app = await session.get(Application, app_id)
+                version = await freeze_application_version(
+                    session, application=app, organisation_id=org_id
+                )
+                await session.commit()
+                return version
+        finally:
+            av_mod.lock_application = original_lock
 
     confirm_task = asyncio.create_task(confirm_leader())
     await asyncio.wait_for(held.wait(), timeout=BARRIER_TIMEOUT_S)
     freeze_task = asyncio.create_task(freeze_follower())
 
-    await asyncio.wait_for(follower_ready.wait(), timeout=BARRIER_TIMEOUT_S)
+    try:
+        await asyncio.wait_for(follower_ready.wait(), timeout=BARRIER_TIMEOUT_S)
+    except TimeoutError as exc:
+        raise AssertionError(
+            "freeze_application_version did not invoke "
+            "app.services.application_versions.lock_application "
+            f"(instrumented symbol id={id(original_lock)})"
+        ) from exc
     saw_lock_wait = await _poll_backend_waiting_on_lock(
         monitor_engine, follower_name, timeout_s=LOCK_POLL_TIMEOUT_S
     )
@@ -404,7 +425,7 @@ async def test_ordered_confirm_first_freeze_sees_confirmed_fact(app_engine, moni
     if monitor_engine is not None:
         assert saw_lock_wait, (
             f"follower {follower_name!r} did not appear in pg_stat_activity/pg_locks "
-            "as waiting on Lock after readiness signal"
+            "as waiting on Lock after freeze service invoked lock_application"
         )
 
     release.set()
