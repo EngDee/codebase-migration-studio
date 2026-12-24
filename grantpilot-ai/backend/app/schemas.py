@@ -93,6 +93,9 @@ class DocumentOut(BaseModel):
     category: str
     size_bytes: int
     content_hash: str | None = None
+    scan_status: str = "available"
+    scan_result: str | None = None
+    scanned_at: datetime | None = None
     created_at: datetime | None = None
 
     class Config:
