@@ -127,7 +127,7 @@ jobs:
           conn.close()
           print("roles ready")
           PY
-      - name: Populated migration rehearsal (0022 seed then upgrade head including 0024)
+      - name: Populated migration rehearsal (0022 seed then upgrade head including 0025)
         run: |
           set -euo pipefail
           alembic upgrade 20261220_0022
@@ -229,7 +229,7 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT version_num FROM alembic_version")
               rev = cur.fetchone()[0]
-              assert rev == "20261225_0024", rev
+              assert rev == "20261225_0025", rev
 
               for name in (
                   "uq_document_facts_id_doc_org",
@@ -241,11 +241,13 @@ jobs:
                   )
                   assert cur.fetchone(), f"missing {name}"
 
-              cur.execute(
-                  "SELECT 1 FROM information_schema.columns "
-                  "WHERE table_name='documents' AND column_name='scan_status'"
-              )
-              assert cur.fetchone(), "missing documents.scan_status"
+              for col in ("scan_status", "scan_result", "scanned_at", "scan_content_hash"):
+                  cur.execute(
+                      "SELECT 1 FROM information_schema.columns "
+                      "WHERE table_name='documents' AND column_name=%s",
+                      (col,),
+                  )
+                  assert cur.fetchone(), f"missing documents.{col}"
 
               cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'fact'")
               fact = cur.fetchone()[0]
@@ -258,7 +260,7 @@ jobs:
                   (avf,),
               )
               assert cur.fetchone()[0] == "R-POP"
-              print("populated migration rehearsal OK: revision=20261225_0024 constraints+rows intact")
+              print("populated migration rehearsal OK: revision=20261225_0025 constraints+rows intact")
           conn.close()
           PY
       - name: Grant table privileges to app and worker roles
