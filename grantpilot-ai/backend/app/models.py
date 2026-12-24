@@ -202,6 +202,12 @@ class Document(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # S1-03: pending_scan | available | quarantined
+    scan_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="available", server_default="available", index=True
+    )
+    scan_result: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -375,7 +381,6 @@ class ApplicationVersionFact(Base):
             ["documents.id", "documents.organisation_id"],
             name="fk_avf_document_org",
         ),
-        # R2/0023: live fact link must match document + organisation
         ForeignKeyConstraint(
             ["document_fact_id", "document_id", "organisation_id"],
             ["document_facts.id", "document_facts.document_id", "document_facts.organisation_id"],
