@@ -127,7 +127,7 @@ jobs:
           conn.close()
           print("roles ready")
           PY
-      - name: Populated migration rehearsal (0022 then seed then 0023)
+      - name: Populated migration rehearsal (0022 seed then upgrade head including 0024)
         run: |
           set -euo pipefail
           alembic upgrade 20261220_0022
@@ -199,7 +199,6 @@ jobs:
                   """,
                   (avf, org, ver, fact, doc, "b" * 64),
               )
-              # Persist ids for post-upgrade verification
               cur.execute(
                   "CREATE TABLE IF NOT EXISTS _ci_mig_rehearsal "
                   "(k text PRIMARY KEY, v text NOT NULL)"
@@ -230,7 +229,7 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT version_num FROM alembic_version")
               rev = cur.fetchone()[0]
-              assert rev == "20261220_0023", rev
+              assert rev == "20261225_0024", rev
 
               for name in (
                   "uq_document_facts_id_doc_org",
@@ -241,6 +240,12 @@ jobs:
                       "SELECT 1 FROM pg_constraint WHERE conname = %s", (name,)
                   )
                   assert cur.fetchone(), f"missing {name}"
+
+              cur.execute(
+                  "SELECT 1 FROM information_schema.columns "
+                  "WHERE table_name='documents' AND column_name='scan_status'"
+              )
+              assert cur.fetchone(), "missing documents.scan_status"
 
               cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'fact'")
               fact = cur.fetchone()[0]
@@ -253,7 +258,7 @@ jobs:
                   (avf,),
               )
               assert cur.fetchone()[0] == "R-POP"
-              print("populated migration rehearsal OK: revision=20261220_0023 constraints+rows intact")
+              print("populated migration rehearsal OK: revision=20261225_0024 constraints+rows intact")
           conn.close()
           PY
       - name: Grant table privileges to app and worker roles
@@ -266,10 +271,8 @@ jobs:
                   "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app"
               )
               cur.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app")
-              # Audit is append-only for runtime roles
               cur.execute("REVOKE UPDATE, DELETE ON audit_events FROM grantpilot_app")
               cur.execute("GRANT SELECT, INSERT ON audit_events TO grantpilot_app")
-              # Stage 2A R1: version tables append-only (no UPDATE/DELETE/TRUNCATE)
               for t in (
                   "application_versions",
                   "application_version_documents",
@@ -279,7 +282,6 @@ jobs:
                   cur.execute(f"GRANT SELECT, INSERT ON {t} TO grantpilot_app")
                   cur.execute(f"REVOKE ALL ON TABLE {t} FROM grantpilot_worker")
                   cur.execute(f"GRANT SELECT ON {t} TO grantpilot_worker")
-              # Worker: only outbox processing surfaces — not auth_sessions / audit
               cur.execute("GRANT SELECT, UPDATE ON email_outbox TO grantpilot_worker")
               cur.execute("GRANT SELECT ON applications TO grantpilot_worker")
               cur.execute("GRANT SELECT ON approval_tokens TO grantpilot_worker")
@@ -328,6 +330,8 @@ jobs:
       GRANTPILOT_DATABASE_URL: "sqlite+aiosqlite:///./e2e.db"
       GRANTPILOT_DISCOVERY_INLINE: "true"
       GRANTPILOT_E2E_SEED: "true"
+      GRANTPILOT_UPLOAD_SCAN_ENABLED: "false"
+      GRANTPILOT_PLATFORM_ADMIN_EMAILS: "e2e-admin@grantpilot.test"
       GRANTPILOT_CORS_ORIGINS: "http://127.0.0.1:5173,http://localhost:5173"
       PYTHONPATH: backend
       VITE_GRANTPILOT_API_URL: "http://127.0.0.1:8001"
