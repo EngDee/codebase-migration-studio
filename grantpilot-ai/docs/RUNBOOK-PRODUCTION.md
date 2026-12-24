@@ -4,10 +4,12 @@
 
 - Separate Postgres, Redis, MinIO, secrets — **never** CCAK credentials or DB.
 - Feature branch / dedicated deploy only until owner merges.
-- `GRANTPILOT_JWT_SECRET` long random; rotate if ever exposed.
+- Session and settings secrets: long random values; rotate if ever exposed. Browser auth is **opaque HttpOnly sessions**, not JWT-in-localStorage.
 - **Live SMTP for funder email remains disabled** until explicit owner enablement.
 - **No automated portal POST/PUT** from workers.
+- Billing remains **dry-run** until verification + entitlements are proven.
 - Schema changes via **Alembic only** in production (`GRANTPILOT_ENV=production` disables `create_all`).
+- Runtime DB roles: `grantpilot_app` (API) and `grantpilot_worker` (outbox) — NOSUPERUSER, NOBYPASSRLS. Preflight must pass before serving.
 
 ## Evidence discipline
 
@@ -33,6 +35,18 @@ docker compose up --build
 docker compose exec api alembic upgrade head
 docker compose exec api python -m app.seed
 ```
+
+## Secrets architecture (no values in git)
+
+| Secret | Role |
+|--------|------|
+| Session signing / cookie material | Opaque browser sessions |
+| `GRANTPILOT_SETTINGS_ENCRYPTION_KEY` | Encrypted system settings (not derived from session secret) |
+| Database passwords | Separate for migration owner, `grantpilot_app`, `grantpilot_worker` |
+| Stripe / Daraja / Pesapal | Provider keys; dry-run until authorised |
+| SMTP | Unset / dry-run for funder path |
+
+Deleting a local `.env` is **not** credential rotation. See `CREDENTIAL_ROTATION_CHECKLIST.md`.
 
 ## Funder email outbox (dispatch architecture)
 
@@ -92,7 +106,7 @@ CREATE ROLE grantpilot_worker LOGIN PASSWORD '...' NOSUPERUSER NOBYPASSRLS;
 
 ## Env
 
-Copy `backend/.env.example`. Prefer Admin CMS for rotatable provider keys after boot with a bootstrap JWT secret.
+Copy `backend/.env.example`. Prefer Admin CMS for rotatable provider keys after boot with bootstrap secrets in a secret manager.
 
 Relevant flags:
 
@@ -101,15 +115,21 @@ Relevant flags:
 - `GRANTPILOT_OUTBOX_STALE_SECONDS` — default 300
 - `GRANTPILOT_OUTBOX_RECOVERY_INTERVAL_SECONDS` — default 60
 - SMTP credentials unset / dry-run for funder path
+- `GRANTPILOT_BILLING_DRY_RUN` — true until entitlements and provider verification are proven
 
 ## Backups
 
 - Nightly Postgres dump of the **grantpilot** database only.
 - MinIO/S3 versioning for `grantpilot-docs`.
 - Retain audit_events ≥ 1 year if policy requires.
+- **Restore drill is NOT VERIFIED** until an actual restore is recorded outside git.
 
 ## Rate limits
 
-In-process limits (see `app/middleware/rate_limit.py`). For multi-replica, replace with Redis token bucket.
+In-process limits (see `app/middleware/rate_limit.py`). **Not multi-replica safe.** For multi-replica, replace with Redis token bucket before scaling API replicas.
 
 Disable in tests: `GRANTPILOT_RATE_LIMIT=0`.
+
+## SSRF (discovery fetch)
+
+Allowlisted HTTPS only. Transport resolves DNS, rejects private/metadata answers, connects to a validated public IP while presenting the original hostname for TLS SNI/cert verification. Redirects re-validated. A live DNS-rebinding drill has not been performed unless separately evidenced.
