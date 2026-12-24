@@ -207,6 +207,8 @@ class Document(Base):
         String(32), nullable=False, default="available", server_default="available", index=True
     )
     scan_result: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Hash of the bytes the scan decision was made against (must match content_hash)
+    scan_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
