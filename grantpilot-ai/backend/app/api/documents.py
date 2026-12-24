@@ -6,12 +6,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app import storage as storage_service
+from app.config import get_settings
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import Application, ApplicationDocument, Document, DocumentFact
 from app.rbac import require_role
 from app.schemas import DocumentFactOut, DocumentOut
 from app.services.application_versions import lock_application
 from app.services.document_facts import EXTRACTOR_VERSION, extract_facts_from_bytes
+from app.services.upload_scan import (
+    apply_scan_result,
+    initial_scan_status,
+    require_document_available,
+)
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 
@@ -27,6 +33,13 @@ IMPORTANT_FACT_KEYS = frozenset(
 
 class ConfirmFactBody(BaseModel):
     status: str = Field(pattern="^(confirmed|rejected)$")
+
+
+class TestApplyScanBody(BaseModel):
+    """Test-only: record a scan outcome. Not a production scanner."""
+
+    clean: bool
+    result: str | None = None
 
 
 @router.get("", response_model=list[DocumentOut])
@@ -60,6 +73,7 @@ async def upload_document(
         size_bytes=meta["size_bytes"],
         storage_key=meta["storage_key"],
         content_hash=meta.get("content_hash"),
+        scan_status=initial_scan_status(),
     )
     db.add(doc)
     await write_audit(db, "document.upload", org_id, ctx["user_id"], meta["filename"])
@@ -74,6 +88,8 @@ async def download_document(document_id: str, ctx: CurrentContext, db: DbSession
     doc = await db.get(Document, document_id)
     if not doc or doc.organisation_id != org_id:
         raise HTTPException(status_code=404, detail="Not found")
+
+    require_document_available(doc, action="download")
 
     opened = storage_service.open_download(
         org_id,
@@ -103,6 +119,8 @@ async def extract_document_facts(document_id: str, ctx: CurrentContext, db: DbSe
     doc = await db.get(Document, document_id)
     if not doc or doc.organisation_id != org_id:
         raise HTTPException(status_code=404, detail="Not found")
+
+    require_document_available(doc, action="extract")
 
     data = storage_service.get_backend().get_bytes(org_id, doc.storage_key)
     extracted = extract_facts_from_bytes(
@@ -149,6 +167,34 @@ async def extract_document_facts(document_id: str, ctx: CurrentContext, db: DbSe
     for row in created:
         await db.refresh(row)
     return created
+
+
+@router.post("/{document_id}/test-apply-scan", response_model=DocumentOut)
+async def test_apply_scan(
+    document_id: str,
+    body: TestApplyScanBody,
+    ctx: CurrentContext,
+    db: DbSession,
+):
+    """Test-only: record a scan outcome. Disabled outside GRANTPILOT_ENV=test."""
+    if get_settings().normalized_env() != "test":
+        raise HTTPException(status_code=404, detail="Not found")
+    require_role(ctx, "document_upload")
+    org_id = ctx["organisation_id"]
+    doc = await db.get(Document, document_id)
+    if not doc or doc.organisation_id != org_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    apply_scan_result(doc, clean=body.clean, result=body.result)
+    await write_audit(
+        db,
+        "document.test_apply_scan",
+        org_id,
+        ctx["user_id"],
+        f"{document_id}:{doc.scan_status}:{doc.scan_result}",
+    )
+    await db.commit()
+    await db.refresh(doc)
+    return doc
 
 
 @router.get("/{document_id}/facts", response_model=list[DocumentFactOut])

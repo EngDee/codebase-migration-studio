@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     GRANTPILOT_LLM_BASE_URL: str | None = None
     GRANTPILOT_LLM_MODEL: str = "gpt-4o-mini"
 
+    # S1-03: upload malware quarantine. OFF by default — when ON, uploads start
+    # as pending_scan and stay fail-closed until a genuine scan result is applied.
+    # Never interpret "scanner disabled" as "file is clean".
+    GRANTPILOT_UPLOAD_SCAN_ENABLED: bool = False
+
     # Session policy (opaque HttpOnly cookies)
     SESSION_IDLE_MINUTES: int = 30
     SESSION_ABSOLUTE_MINUTES: int = 12 * 60
