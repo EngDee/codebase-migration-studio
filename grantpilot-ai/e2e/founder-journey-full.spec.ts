@@ -139,7 +139,7 @@ test.describe("Founder journey (full discovery path)", () => {
     }
     expect(["completed", "partial"]).toContain(jobStatus);
 
-    // --- Admin verification queue ---
+    // --- Admin verification queue — only actionable open_call with source_url ---
     const queue = await page.evaluate(
       async ({ apiBase }) => {
         const res = await fetch(`${apiBase}/api/v1/admin/verification/queue?status=unverified&limit=50`, {
@@ -158,12 +158,15 @@ test.describe("Founder journey (full discovery path)", () => {
     }[];
     expect(items.length, "expected unverified fixture opportunities").toBeGreaterThan(0);
 
-    const candidate =
-      items.find(
-        (i) =>
-          (i.record_type || "").toLowerCase() === "open_call" &&
-          Boolean(i.source_url && i.source_url.trim()),
-      ) || items.find((i) => Boolean(i.source_url && i.source_url.trim())) || items[0];
+    const candidate = items.find(
+      (i) =>
+        (i.record_type || "").toLowerCase() === "open_call" &&
+        Boolean(i.source_url && i.source_url.trim()),
+    );
+    expect(
+      candidate,
+      `expected unverified open_call with source_url; queue=${JSON.stringify(items.map((i) => ({ id: i.id, record_type: i.record_type, title: i.title })))}`,
+    ).toBeTruthy();
 
     const verify = await page.evaluate(
       async ({ apiBase, csrfToken, oppId }) => {
@@ -185,10 +188,27 @@ test.describe("Founder journey (full discovery path)", () => {
         });
         return { status: res.status, text: await res.text() };
       },
-      { apiBase: API, csrfToken: csrf, oppId: candidate.id },
+      { apiBase: API, csrfToken: csrf, oppId: candidate!.id },
     );
     expect(verify.status, verify.text).toBe(200);
-    const verifiedId = candidate.id;
+    const verifyJson = JSON.parse(verify.text) as { id: string; verification_status: string };
+    expect(verifyJson.id).toBe(candidate!.id);
+    expect(verifyJson.verification_status).toBe("verified");
+    const verifiedId = verifyJson.id;
+
+    // Deterministic: founder catalog must include the same identity after verification
+    let listedIds: string[] = [];
+    for (let i = 0; i < 15; i++) {
+      const listed = await page.evaluate(async ({ apiBase }) => {
+        const res = await fetch(`${apiBase}/api/v1/opportunities`, { credentials: "include" });
+        return { status: res.status, body: await res.json() };
+      }, { apiBase: API });
+      expect(listed.status).toBe(200);
+      listedIds = (listed.body as { id: string }[]).map((o) => o.id);
+      if (listedIds.includes(verifiedId)) break;
+      await page.waitForTimeout(300);
+    }
+    expect(listedIds, "verified open_call must appear in /api/v1/opportunities").toContain(verifiedId);
 
     // Profile + documents
     await page.getByRole("button", { name: "My startup" }).click();
@@ -207,11 +227,21 @@ test.describe("Founder journey (full discovery path)", () => {
     await page.getByTestId("confirm-fact-registration_number").click();
     await expect(page.getByText(/confirmed/i).first()).toBeVisible({ timeout: 15_000 });
 
-    // Applications — select verified opportunity
+    // Applications — select verified opportunity (must match API identity)
     await page.getByRole("button", { name: "Applications" }).click();
     await expect(page.getByTestId("application-pipeline")).toBeVisible();
-    await page.getByRole("button", { name: /Refresh/i }).first().click();
 
+    const listWait = page.waitForResponse(
+      (r) => r.url().includes("/api/v1/opportunities") && r.request().method() === "GET",
+      { timeout: 30_000 },
+    );
+    await page.getByRole("button", { name: /Refresh/i }).first().click();
+    const listRes = await listWait;
+    expect(listRes.status()).toBe(200);
+    const listBody = (await listRes.json()) as { id: string }[];
+    expect(listBody.map((o) => o.id)).toContain(verifiedId);
+
+    await expect(page.getByTestId("select-opportunity")).toBeVisible();
     await page.getByTestId("select-opportunity").selectOption({ value: verifiedId });
     await page.getByTestId("create-application").click();
 
