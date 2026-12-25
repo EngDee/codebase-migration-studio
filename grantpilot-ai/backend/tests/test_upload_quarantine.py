@@ -20,6 +20,7 @@ from app.services.upload_scan import (
     require_document_available,
     upload_scan_enabled,
 )
+from tests.auth_helpers import csrf_headers, logout_session, register_session
 
 
 def _base_env(monkeypatch, **extra):
@@ -27,6 +28,10 @@ def _base_env(monkeypatch, **extra):
     monkeypatch.setenv("GRANTPILOT_JWT_SECRET", "test-jwt-secret-not-for-production-use-xx")
     monkeypatch.setenv(
         "GRANTPILOT_SETTINGS_ENCRYPTION_KEY", "test-settings-encryption-key-32b!!"
+    )
+    monkeypatch.setenv(
+        "GRANTPILOT_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
     )
     for k, v in extra.items():
         monkeypatch.setenv(k, v)
@@ -166,32 +171,21 @@ def test_apply_scan_result_binds_content_hash(_env_scan_on):
     assert doc.scanned_at is not None
 
 
-async def _register(client: AsyncClient, email: str) -> dict:
-    res = await client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": email,
-            "password": "password12345",
-            "organisation_name": "Quarantine Org",
-        },
-    )
-    assert res.status_code == 200, res.text
-    return res.json()
-
-
 @pytest.mark.asyncio
 async def test_upload_available_when_flag_off_in_test(_env_scan_off):
     app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        session = await _register(client, "scan-off@example.com")
-        csrf = session["csrf_token"]
+        session = await register_session(
+            client, email="scan-off@example.com", organisation_name="Quarantine Org"
+        )
+        headers = csrf_headers(session["csrf_token"])
         files = {"file": ("note.txt", io.BytesIO(b"hello evidence"), "text/plain")}
         res = await client.post(
             "/api/v1/documents",
             files=files,
             data={"category": "other"},
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert res.status_code == 200, res.text
         body = res.json()
@@ -203,14 +197,16 @@ async def test_upload_pending_extract_blocked_until_clean(_env_scan_on):
     app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        session = await _register(client, "scan-on@example.com")
-        csrf = session["csrf_token"]
+        session = await register_session(
+            client, email="scan-on@example.com", organisation_name="Quarantine Org"
+        )
+        headers = csrf_headers(session["csrf_token"])
         files = {"file": ("note.txt", io.BytesIO(b"pending scan bytes"), "text/plain")}
         res = await client.post(
             "/api/v1/documents",
             files=files,
             data={"category": "other"},
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert res.status_code == 200, res.text
         body = res.json()
@@ -219,21 +215,21 @@ async def test_upload_pending_extract_blocked_until_clean(_env_scan_on):
 
         extract = await client.post(
             f"/api/v1/documents/{doc_id}/extract",
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert extract.status_code == 409, extract.text
 
         apply = await client.post(
             f"/api/v1/documents/{doc_id}/test-apply-scan",
             json={"clean": True, "result": "test_clean"},
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert apply.status_code == 200, apply.text
         assert apply.json()["scan_status"] == SCAN_AVAILABLE
 
         extract2 = await client.post(
             f"/api/v1/documents/{doc_id}/extract",
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert extract2.status_code == 200, extract2.text
 
@@ -243,20 +239,22 @@ async def test_quarantined_blocks_download(_env_scan_on):
     app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        session = await _register(client, "scan-q@example.com")
-        csrf = session["csrf_token"]
+        session = await register_session(
+            client, email="scan-q@example.com", organisation_name="Quarantine Org"
+        )
+        headers = csrf_headers(session["csrf_token"])
         files = {"file": ("bad.txt", io.BytesIO(b"x"), "text/plain")}
         res = await client.post(
             "/api/v1/documents",
             files=files,
             data={"category": "other"},
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         doc_id = res.json()["id"]
         apply = await client.post(
             f"/api/v1/documents/{doc_id}/test-apply-scan",
             json={"clean": False, "result": "eicar"},
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert apply.status_code == 200
         assert apply.json()["scan_status"] == SCAN_QUARANTINED
@@ -276,47 +274,57 @@ async def test_test_apply_scan_impossible_outside_test(monkeypatch):
     app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        session = await _register(client, "scan-dev@example.com")
-        csrf = session["csrf_token"]
+        session = await register_session(
+            client, email="scan-dev@example.com", organisation_name="Quarantine Org"
+        )
+        headers = csrf_headers(session["csrf_token"])
         files = {"file": ("a.txt", io.BytesIO(b"z"), "text/plain")}
         up = await client.post(
             "/api/v1/documents",
             files=files,
             data={"category": "other"},
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert up.status_code == 200, up.text
         doc_id = up.json()["id"]
         apply = await client.post(
             f"/api/v1/documents/{doc_id}/test-apply-scan",
             json={"clean": True},
-            headers={"X-CSRF-Token": csrf},
+            headers=headers,
         )
         assert apply.status_code == 404, apply.text
 
 
 @pytest.mark.asyncio
 async def test_cross_org_document_access_denied(_env_scan_off):
+    """Separate clients per org so session cookies do not leak across tenants."""
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        a = await _register(client, "org-a@example.com")
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client_a:
+        a = await register_session(
+            client_a, email="org-a@example.com", organisation_name="Org A"
+        )
+        headers_a = csrf_headers(a["csrf_token"])
         files = {"file": ("secret.txt", io.BytesIO(b"tenant-a"), "text/plain")}
-        up = await client.post(
+        up = await client_a.post(
             "/api/v1/documents",
             files=files,
             data={"category": "other"},
-            headers={"X-CSRF-Token": a["csrf_token"]},
+            headers=headers_a,
         )
+        assert up.status_code == 200, up.text
         doc_id = up.json()["id"]
 
-        # Second tenant
-        await client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": a["csrf_token"]})
-        b = await _register(client, "org-b@example.com")
-        extract = await client.post(
+    async with AsyncClient(transport=transport, base_url="http://test") as client_b:
+        b = await register_session(
+            client_b, email="org-b@example.com", organisation_name="Org B"
+        )
+        headers_b = csrf_headers(b["csrf_token"])
+        extract = await client_b.post(
             f"/api/v1/documents/{doc_id}/extract",
-            headers={"X-CSRF-Token": b["csrf_token"]},
+            headers=headers_b,
         )
         assert extract.status_code == 404, extract.text
-        dl = await client.get(f"/api/v1/documents/{doc_id}/download")
+        dl = await client_b.get(f"/api/v1/documents/{doc_id}/download")
         assert dl.status_code == 404, dl.text

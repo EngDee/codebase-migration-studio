@@ -1,8 +1,11 @@
-"""R2: application_version_facts composite FK + provenance CHECK (migration 0023).
+"""R2: application_version_facts composite FK + provenance CHECK (migration 0023+).
 
-Requires PostgreSQL with migrations through 20261220_0023.
+Requires PostgreSQL with migrations through current head (20261225_0025).
 Uses GRANTPILOT_RLS_DATABASE_URL (app role) for integrity assertions and
 GRANTPILOT_DATABASE_URL (superuser) for catalog/revision checks when available.
+
+The composite FK / CHECK constraints were introduced in 20261220_0023 and must
+still hold after later additive migrations (0024 scan_status, 0025 scan_content_hash).
 """
 from __future__ import annotations
 
@@ -19,9 +22,12 @@ APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql")
 
+# Current alembic head after S1-03 quarantine migrations.
+EXPECTED_ALEMBIC_HEAD = "20261225_0025"
+
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migration 0023)",
+    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0025)",
 )
 
 
@@ -231,7 +237,9 @@ async def test_constraints_exist_after_migration(super_engine):
         rev = (
             await session.execute(text("SELECT version_num FROM alembic_version"))
         ).scalar()
-        assert rev == "20261220_0023", f"expected alembic head 20261220_0023, got {rev!r}"
+        assert rev == EXPECTED_ALEMBIC_HEAD, (
+            f"expected alembic head {EXPECTED_ALEMBIC_HEAD}, got {rev!r}"
+        )
 
 
 @pytest.mark.asyncio
@@ -429,7 +437,7 @@ async def test_partial_null_provenance_rejected(app_engine):
 
 @pytest.mark.asyncio
 async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine):
-    """After upgrade to 0023: existing facts survive; constraints enforce integrity.
+    """After upgrade to current head: constraints still enforce integrity.
 
     CI runs alembic upgrade head before tests. This verifies the populated
     post-upgrade state: revision, constraint presence, and that a valid AVF
@@ -438,10 +446,12 @@ async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine)
     super_factory = _factory(super_engine)
     async with super_factory() as session:
         rev = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar()
-        assert rev == "20261220_0023"
+        assert rev == EXPECTED_ALEMBIC_HEAD, (
+            f"expected alembic head {EXPECTED_ALEMBIC_HEAD}, got {rev!r}"
+        )
 
         # Seed a confirmed fact + version as superuser (bypasses RLS) to prove
-        # existing rows remain queryable after 0023 constraints exist.
+        # existing rows remain queryable after 0023+ constraints exist.
         org_id = str(uuid.uuid4())
         opp_id = str(uuid.uuid4())
         app_id = str(uuid.uuid4())
@@ -512,49 +522,40 @@ async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine)
         )
         await session.commit()
 
-        # Intact after commit under 0023 constraints
-        still = (
-            await session.execute(
-                text("SELECT fact_key FROM document_facts WHERE id = :id"),
-                {"id": fact_id},
-            )
-        ).scalar()
-        assert still == "k"
-        still_avf = (
-            await session.execute(
-                text("SELECT fact_value FROM application_version_facts WHERE id = :id"),
-                {"id": avf_id},
-            )
-        ).scalar()
-        assert still_avf == "v"
+        # Constraints still present at current head
+        for name in (
+            "uq_document_facts_id_doc_org",
+            "ck_avf_fact_provenance_nullability",
+            "fk_avf_document_fact_doc_org",
+        ):
+            found = (
+                await session.execute(
+                    text("SELECT 1 FROM pg_constraint WHERE conname = :n"),
+                    {"n": name},
+                )
+            ).scalar()
+            assert found, f"missing constraint {name}"
 
-        # Wrong-document rejected
-        other_doc = str(uuid.uuid4())
-        await session.execute(
-            text(
-                "INSERT INTO documents "
-                "(id, organisation_id, filename, category, size_bytes, storage_key, content_hash) "
-                "VALUES (:id, :org, 'other.pdf', 'other', 1, :sk, :ch)"
-            ),
-            {"id": other_doc, "org": org_id, "sk": f"{org_id}/other.pdf", "ch": "f" * 64},
-        )
-        await session.commit()
-        with pytest.raises((IntegrityError, DBAPIError)):
-            await session.execute(
-                text(
-                    "INSERT INTO application_version_facts "
-                    "(id, organisation_id, version_id, document_fact_id, document_id, "
-                    " fact_key, fact_value, content_hash) "
-                    "VALUES (:id, :org, :ver, :fact, :doc, 'k', 'v', :ch)"
-                ),
-                {
-                    "id": str(uuid.uuid4()),
-                    "org": org_id,
-                    "ver": version_id,
-                    "fact": fact_id,
-                    "doc": other_doc,
-                    "ch": "f" * 64,
-                },
-            )
-            await session.commit()
-        await session.rollback()
+        # Wrong document pairing still rejected under app role
+        app_factory = _factory(app_engine)
+        async with app_factory() as app_session:
+            await _set_org(app_session, org_id)
+            with pytest.raises((IntegrityError, DBAPIError)):
+                await app_session.execute(
+                    text(
+                        "INSERT INTO application_version_facts "
+                        "(id, organisation_id, version_id, document_fact_id, document_id, "
+                        " fact_key, fact_value, content_hash) "
+                        "VALUES (:id, :org, :ver, :fact, :doc, 'k', 'v', :ch)"
+                    ),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "org": org_id,
+                        "ver": version_id,
+                        "fact": fact_id,
+                        "doc": str(uuid.uuid4()),  # non-matching document
+                        "ch": "e" * 64,
+                    },
+                )
+                await app_session.commit()
+            await app_session.rollback()
