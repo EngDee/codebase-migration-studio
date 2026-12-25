@@ -6,11 +6,13 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app.config import reload_settings
-from app.main import create_app
+from app.db import Base, engine, init_db
+from app.main import app
 from app.services.upload_scan import (
     SCAN_AVAILABLE,
     SCAN_PENDING,
@@ -20,7 +22,7 @@ from app.services.upload_scan import (
     require_document_available,
     upload_scan_enabled,
 )
-from tests.auth_helpers import csrf_headers, logout_session, register_session
+from tests.auth_helpers import csrf_headers, register_session
 
 
 def _base_env(monkeypatch, **extra):
@@ -79,6 +81,20 @@ def _env_production_scan_on(monkeypatch):
     )
     yield
     reload_settings()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def prepare_db():
+    """Same schema lifecycle as other authenticated API tests.
+
+    ASGITransport does not run FastAPI lifespan by default, so create_all via
+    lifespan never runs here. Explicit init_db on the shared module engine is
+    required before register_session / document routes touch users.
+    """
+    await init_db()
+    yield
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
 
 
 def _doc(**kwargs):
@@ -173,7 +189,6 @@ def test_apply_scan_result_binds_content_hash(_env_scan_on):
 
 @pytest.mark.asyncio
 async def test_upload_available_when_flag_off_in_test(_env_scan_off):
-    app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         session = await register_session(
@@ -194,7 +209,6 @@ async def test_upload_available_when_flag_off_in_test(_env_scan_off):
 
 @pytest.mark.asyncio
 async def test_upload_pending_extract_blocked_until_clean(_env_scan_on):
-    app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         session = await register_session(
@@ -236,7 +250,6 @@ async def test_upload_pending_extract_blocked_until_clean(_env_scan_on):
 
 @pytest.mark.asyncio
 async def test_quarantined_blocks_download(_env_scan_on):
-    app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         session = await register_session(
@@ -271,7 +284,6 @@ async def test_test_apply_scan_impossible_outside_test(monkeypatch):
         GRANTPILOT_ENV="development",
         GRANTPILOT_UPLOAD_SCAN_ENABLED="true",
     )
-    app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         session = await register_session(
@@ -298,7 +310,6 @@ async def test_test_apply_scan_impossible_outside_test(monkeypatch):
 @pytest.mark.asyncio
 async def test_cross_org_document_access_denied(_env_scan_off):
     """Separate clients per org so session cookies do not leak across tenants."""
-    app = create_app()
     transport = ASGITransport(app=app)
 
     async with AsyncClient(transport=transport, base_url="http://test") as client_a:
