@@ -3,7 +3,7 @@
  * Does NOT call /api/v1/dev/seed-e2e-opportunity.
  *
  * Requires GRANTPILOT_PLATFORM_ADMIN_EMAILS to include the registered email
- * (CI sets e2e-admin@grantpilot.test) and GRANTPILOT_DISCOVERY_INLINE=true.
+ * (CI sets e2e-admin@example.com) and GRANTPILOT_DISCOVERY_INLINE=true.
  */
 import { test, expect, type Page, type Response } from "@playwright/test";
 import path from "path";
@@ -15,7 +15,7 @@ const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_U
   /\/$/,
   "",
 );
-const ADMIN_EMAIL = process.env.GRANTPILOT_E2E_ADMIN_EMAIL || "e2e-admin@grantpilot.test";
+const ADMIN_EMAIL = process.env.GRANTPILOT_E2E_ADMIN_EMAIL || "e2e-admin@example.com";
 
 type ApiNote = { method: string; url: string; status: number };
 
