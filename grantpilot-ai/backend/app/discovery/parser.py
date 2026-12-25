@@ -7,14 +7,28 @@ from datetime import datetime, timezone
 from html import unescape
 from typing import Any
 
-from app.discovery.schemas import ExtractedOpportunity, InstrumentType
+from app.discovery.schemas import ExtractedOpportunity, InstrumentType, RecordType
 
 VALID_TYPES = {"grant", "loan", "equity", "prize", "other"}
+VALID_RECORD_TYPES = {
+    "open_call",
+    "project_portfolio",
+    "procurement_notice",
+    "funding_programme",
+    "other",
+}
 
 
 def _norm_type(value: str | None) -> InstrumentType:
     v = (value or "grant").strip().lower()
     if v not in VALID_TYPES:
+        return "other"
+    return v  # type: ignore[return-value]
+
+
+def _norm_record_type(value: str | None) -> RecordType:
+    v = (value or "other").strip().lower()
+    if v not in VALID_RECORD_TYPES:
         return "other"
     return v  # type: ignore[return-value]
 
@@ -59,6 +73,7 @@ def parse_json_document(raw: str, source_url: str) -> list[ExtractedOpportunity]
                 funder=(item.get("funder") or None),
                 source_url=url,
                 opportunity_type=_norm_type(item.get("opportunity_type") or item.get("type")),
+                record_type=_norm_record_type(item.get("record_type")),
                 deadline=_parse_deadline(item.get("deadline")),
                 summary=(item.get("summary") or None),
                 evidence_quotes=[str(q)[:300] for q in quotes][:8],
@@ -74,6 +89,7 @@ def parse_simple_html(raw: str, source_url: str) -> list[ExtractedOpportunity]:
     title_m = re.search(r"<h1[^>]*>(.*?)</h1>", raw, re.I | re.S)
     funder_m = re.search(r'data-funder="([^"]+)"', raw, re.I)
     type_m = re.search(r'data-type="([^"]+)"', raw, re.I)
+    record_m = re.search(r'data-record-type="([^"]+)"', raw, re.I)
     deadline_m = re.search(r'data-deadline="([^"]+)"', raw, re.I)
     summary_m = re.search(r"<p class=\"summary\"[^>]*>(.*?)</p>", raw, re.I | re.S)
 
@@ -104,6 +120,7 @@ def parse_simple_html(raw: str, source_url: str) -> list[ExtractedOpportunity]:
             funder=unescape(funder_m.group(1)).strip() if funder_m else None,
             source_url=source_url,
             opportunity_type=_norm_type(type_m.group(1) if type_m else "grant"),
+            record_type=_norm_record_type(record_m.group(1) if record_m else None),
             deadline=_parse_deadline(deadline_m.group(1) if deadline_m else None),
             summary=summary,
             evidence_quotes=quotes,
