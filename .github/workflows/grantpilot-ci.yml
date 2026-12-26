@@ -73,6 +73,62 @@ jobs:
           npm install
           npm run build
 
+  clamav-eicar:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grantpilot-ai/backend
+    env:
+      GRANTPILOT_ENV: test
+      GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
+      GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
+      GRANTPILOT_DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      GRANTPILOT_SCANNER_BACKEND: clamav
+      GRANTPILOT_CLAMAV_HOST: "127.0.0.1"
+      GRANTPILOT_CLAMAV_PORT: "3310"
+      GRANTPILOT_CLAMAV_MAX_DB_AGE_HOURS: "720"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ClamAV daemon
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq clamav clamav-daemon
+          # Stop packaged services so we can configure TCP and start manually.
+          sudo systemctl stop clamav-freshclam || true
+          sudo systemctl stop clamav-daemon || true
+          # Allow TCP INSTREAM from localhost (CI runner).
+          echo "TCPSocket 3310" | sudo tee -a /etc/clamav/clamd.conf >/dev/null
+          echo "TCPAddr 127.0.0.1" | sudo tee -a /etc/clamav/clamd.conf >/dev/null
+          # Refresh signatures (may take a minute).
+          sudo freshclam || sudo freshclam --verbose
+          sudo clamd --config-file=/etc/clamav/clamd.conf
+          for i in $(seq 1 60); do
+            if echo PING | nc -w 1 127.0.0.1 3310 2>/dev/null | grep -q PONG; then
+              echo "clamd ready"
+              break
+            fi
+            sleep 2
+          done
+          echo PING | nc -w 2 127.0.0.1 3310 | grep PONG
+          echo -n 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > /tmp/eicar.com
+          clamscan /tmp/eicar.com || true
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Live EICAR + protocol unit tests
+        run: >-
+          pytest -q
+          tests/test_clamav_live_eicar.py
+          tests/test_clamav_protocol.py
+          tests/test_s1_02_document_trust.py
+          tests/test_document_scan_jobs.py
+
   postgres-rls:
     runs-on: ubuntu-latest
     defaults:
@@ -297,12 +353,30 @@ jobs:
               cur.execute("GRANT SELECT, UPDATE ON email_outbox TO grantpilot_worker")
               cur.execute("GRANT SELECT ON applications TO grantpilot_worker")
               cur.execute("GRANT SELECT ON approval_tokens TO grantpilot_worker")
+              # S1-02: worker must claim/process scan jobs and update document scan columns.
+              cur.execute(
+                  "GRANT SELECT, INSERT, UPDATE ON document_scan_jobs TO grantpilot_worker"
+              )
+              cur.execute(
+                  "GRANT SELECT, INSERT ON document_scan_attempts TO grantpilot_worker"
+              )
+              cur.execute("GRANT SELECT, UPDATE ON documents TO grantpilot_worker")
               cur.execute("REVOKE ALL ON TABLE auth_sessions FROM grantpilot_worker")
               cur.execute("REVOKE ALL ON TABLE audit_events FROM grantpilot_worker")
               cur.execute("DROP POLICY IF EXISTS worker_outbox_dispatch ON email_outbox")
               cur.execute(
                   """
                   CREATE POLICY worker_outbox_dispatch ON email_outbox
+                  FOR ALL
+                  TO grantpilot_worker
+                  USING (true)
+                  WITH CHECK (true)
+                  """
+              )
+              cur.execute("DROP POLICY IF EXISTS worker_scan_jobs ON document_scan_jobs")
+              cur.execute(
+                  """
+                  CREATE POLICY worker_scan_jobs ON document_scan_jobs
                   FOR ALL
                   TO grantpilot_worker
                   USING (true)
