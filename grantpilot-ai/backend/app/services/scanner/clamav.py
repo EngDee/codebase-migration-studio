@@ -1,6 +1,7 @@
 """ClamAV adapter via clamd INSTREAM protocol.
 
 Uses stdlib sockets only. Only a complete documented clean response may be CLEAN.
+Fail-closed: no CLEAN without a valid, sufficiently fresh signature database.
 """
 from __future__ import annotations
 
@@ -26,56 +27,104 @@ DEFAULT_MAX_DB_AGE_HOURS = 168
 _CLEAN_RE = re.compile(r"^stream: OK$")
 _FOUND_RE = re.compile(r"^stream: .+ FOUND$")
 _ERROR_RE = re.compile(r"^stream: .+ ERROR$")
-# ClamAV VERSION: "ClamAV x.y.z/<db>/<rfc2822 date>"
+# ClamAV VERSION: "ClamAV x.y.z/<db>/<date>" — date may be ctime or RFC2822.
 _VERSION_RE = re.compile(
     r"^ClamAV\s+(?P<engine>\S+)/(?P<db>\d+)/(?P<date>.+)$"
 )
 
+# Explicit formats observed from clamd VERSION (after NUL strip).
+_SIG_DATE_FORMATS = (
+    "%a %b %d %H:%M:%S %Y",  # Sat Dec 26 07:54:57 2026
+    "%a %b %d %H:%M:%S %Y %Z",  # with zone name if present
+    "%d %b %Y %H:%M %Z",  # alternate clam formats
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S%z",
+    "%Y-%m-%dT%H:%M:%SZ",
+)
 
-def parse_clamd_instream_line(raw: str) -> ScanOutcome:
+
+def normalize_clamd_response(raw: str | bytes | None) -> str:
+    """Strip protocol terminators and outer whitespace without inventing content.
+
+    clamd z-protocol terminates replies with NUL; n-protocol uses newline.
+    """
+    if raw is None:
+        return ""
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = raw
+    # Remove all NUL bytes, then take first logical line if present.
+    text = text.replace("\x00", "")
+    text = text.replace("\r", "")
+    return text.strip()
+
+
+def parse_signature_datetime(date_raw: str | None) -> datetime | None:
+    """Parse clamd signature database date. Never invent a timestamp."""
+    if not date_raw:
+        return None
+    s = date_raw.strip()
+    if not s:
+        return None
+    for fmt in _SIG_DATE_FORMATS:
+        try:
+            dt = datetime.strptime(s, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except ValueError:
+            continue
+    try:
+        dt = parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def parse_clamd_instream_line(raw: str | bytes | None) -> ScanOutcome:
     """Classify one complete clamd response line. Unknown is never CLEAN.
 
     Extra lines, prefixes, 'NOT OK', empty, and truncated text are invalid.
     """
-    if raw is None:
+    text = normalize_clamd_response(raw)
+    if not text:
         return ScanOutcome.INVALID_RESPONSE
-    text = raw.replace("\x00", "")
-    if "\n" in text.strip("\n") and text.strip().count("\n") >= 1:
-        # More than one logical line (trailing data).
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        if len(lines) != 1:
-            return ScanOutcome.INVALID_RESPONSE
-        text = lines[0]
-    line = text.strip()
-    if not line:
+    # More than one non-empty logical line → invalid.
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) != 1:
         return ScanOutcome.INVALID_RESPONSE
+    line = lines[0].strip()
     if not line.startswith("stream:"):
         return ScanOutcome.INVALID_RESPONSE
     if _CLEAN_RE.match(line):
         return ScanOutcome.CLEAN
     if _FOUND_RE.match(line):
         return ScanOutcome.INFECTED
-    if _ERROR_RE.match(line) or "ERROR" in line:
+    if _ERROR_RE.match(line) or " ERROR" in line or line.endswith(" ERROR"):
         return ScanOutcome.ERROR
     return ScanOutcome.INVALID_RESPONSE
 
 
-def parse_clamd_version(raw: str | None) -> tuple[str | None, str | None, datetime | None]:
-    """Return (engine_version, signature_db_version, signature_datetime)."""
-    if not raw:
-        return None, None, None
-    line = raw.strip().splitlines()[0].strip()
+def parse_clamd_version(
+    raw: str | bytes | None,
+) -> tuple[str | None, str | None, datetime | None, str | None]:
+    """Return (engine, signature_db, signature_datetime, raw_date_string).
+
+    raw_date_string is the unparsed date field for diagnostics (never bytes).
+    """
+    text = normalize_clamd_response(raw)
+    if not text:
+        return None, None, None, None
+    line = text.splitlines()[0].strip()
     m = _VERSION_RE.match(line)
     if not m:
-        return (line[:128] or None), None, None
-    sig_at = None
-    try:
-        sig_at = parsedate_to_datetime(m.group("date").strip())
-        if sig_at.tzinfo is None:
-            sig_at = sig_at.replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError, IndexError):
-        sig_at = None
-    return m.group("engine"), m.group("db"), sig_at
+        return (line[:128] or None), None, None, None
+    date_raw = m.group("date").strip()
+    sig_at = parse_signature_datetime(date_raw)
+    return m.group("engine"), m.group("db"), sig_at, date_raw
 
 
 def signature_is_fresh(
@@ -84,9 +133,9 @@ def signature_is_fresh(
     now: datetime | None = None,
     max_age_hours: float | None = None,
 ) -> bool:
-    """False when the database timestamp is missing or older than the policy window.
+    """False when the database timestamp is missing, stale, or implausibly future.
 
-    VERSION succeeding is not freshness.
+    VERSION succeeding is not freshness. Missing metadata is never treated as fresh.
     """
     if sig_at is None:
         return False
@@ -96,8 +145,11 @@ def signature_is_fresh(
     now = now or datetime.now(timezone.utc)
     if sig_at.tzinfo is None:
         sig_at = sig_at.replace(tzinfo=timezone.utc)
-    age = now - sig_at
-    return age.total_seconds() <= hours * 3600 and age.total_seconds() >= -3600
+    age_seconds = (now - sig_at).total_seconds()
+    # Allow at most 1 hour clock skew into the future; reject larger futures.
+    if age_seconds < -3600:
+        return False
+    return age_seconds <= hours * 3600
 
 
 class ClamAVScanner:
@@ -140,13 +192,17 @@ class ClamAVScanner:
         return sock
 
     def _recv_line(self, sock: socket.socket) -> str:
+        """Read one clamd reply. Terminates on NUL (z-protocol) or newline."""
         buf = b""
-        while b"\n" not in buf and len(buf) < 8192:
+        while len(buf) < 8192:
+            if b"\x00" in buf or b"\n" in buf:
+                break
             chunk = sock.recv(256)
             if not chunk:
                 break
             buf += chunk
-        # Keep any trailing bytes so the parser can reject extra data.
+            if b"\x00" in chunk or b"\n" in chunk:
+                break
         return buf.decode("utf-8", errors="replace")
 
     def read_version(self) -> str | None:
@@ -154,7 +210,7 @@ class ClamAVScanner:
             sock = self._connect()
             try:
                 sock.sendall(b"zVERSION\0")
-                line = self._recv_line(sock).strip()
+                line = normalize_clamd_response(self._recv_line(sock))
                 self._version_raw = line[:256] if line else None
                 return self._version_raw
             finally:
@@ -164,12 +220,12 @@ class ClamAVScanner:
 
     def scan_bytes(self, data: bytes, *, content_hash: str) -> ScanVerdict:
         version_raw = self._version_raw or self.read_version()
-        engine, db, sig_at = parse_clamd_version(version_raw)
+        engine, db, sig_at, date_raw = parse_clamd_version(version_raw)
         fresh = signature_is_fresh(sig_at, max_age_hours=self.max_db_age_hours)
         base = dict(
             content_hash=content_hash,
             scanner_id="clamav",
-            scanner_version=engine or version_raw,
+            scanner_version=engine or (version_raw[:64] if version_raw else None),
             signature_version=db,
         )
         try:
@@ -202,9 +258,17 @@ class ClamAVScanner:
 
         outcome = parse_clamd_instream_line(response)
         if outcome == ScanOutcome.CLEAN and not fresh:
+            reason = "missing"
+            if date_raw and sig_at is None:
+                reason = f"unparseable date field ({date_raw[:64]!r})"
+            elif sig_at is not None:
+                reason = f"stale or implausible (sig_at={sig_at.isoformat()})"
+            elif not version_raw:
+                reason = "VERSION unavailable"
             return ScanVerdict(
                 outcome=ScanOutcome.ERROR,
-                detail="signature database missing or older than policy; refusing CLEAN",
+                detail=f"signature database {reason}; refusing CLEAN",
                 **base,
             )
-        return ScanVerdict(outcome=outcome, detail=(response or "")[:200], **base)
+        detail = normalize_clamd_response(response)[:200]
+        return ScanVerdict(outcome=outcome, detail=detail, **base)
