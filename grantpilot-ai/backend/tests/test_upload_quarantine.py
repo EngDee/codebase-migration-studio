@@ -104,6 +104,9 @@ def _doc(**kwargs):
     d.scan_content_hash = kwargs.get("scan_content_hash", None)
     d.content_hash = kwargs.get("content_hash", "abc" * 10 + "abcd")
     d.scanned_at = kwargs.get("scanned_at", None)
+    # Explicit None — MagicMock auto-attributes are truthy and trip revocation.
+    d.trust_revoked_at = kwargs.get("trust_revoked_at", None)
+    d.trust_revoke_reason = kwargs.get("trust_revoke_reason", None)
     return d
 
 
@@ -180,6 +183,8 @@ def test_apply_scan_result_binds_content_hash(_env_scan_on):
     doc.scan_result = None
     doc.scan_content_hash = None
     doc.scanned_at = None
+    doc.trust_revoked_at = None
+    doc.trust_revoke_reason = None
     apply_scan_result(doc, clean=True, result="engine_ok")
     assert doc.scan_status == SCAN_AVAILABLE
     assert doc.scan_content_hash == h
