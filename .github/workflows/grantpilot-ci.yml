@@ -15,7 +15,6 @@ on:
       - "grantpilot-ai/**"
       - ".github/workflows/grantpilot-ci.yml"
 
-# Least privilege: checkout + job status only. Do not expand without review.
 permissions:
   contents: read
 
@@ -380,7 +379,6 @@ jobs:
           sudo systemctl stop clamav-daemon.service || true
           sudo systemctl stop clamav-daemon.socket || true
           sudo systemctl disable clamav-daemon.socket || true
-          # Ensure no stale clamd holds the socket.
           sudo pkill -9 clamd || true
           sleep 1
 
@@ -396,12 +394,7 @@ jobs:
           if ! grep -q '^LocalSocketMode ' /etc/clamav/clamd.conf; then
             echo 'LocalSocketMode 666' | sudo tee -a /etc/clamav/clamd.conf >/dev/null
           fi
-          # Ensure command surface is not restricted.
-          if grep -qi '^EnableCommands' /etc/clamav/clamd.conf; then
-            sudo sed -i 's|^#*EnableCommands .*|EnableCommands yes|' /etc/clamav/clamd.conf
-          else
-            echo 'EnableCommands yes' | sudo tee -a /etc/clamav/clamd.conf >/dev/null
-          fi
+          # ClamAV 1.5.5: do NOT set EnableCommands (unknown option → parse error).
 
           sudo freshclam --stdout || sudo freshclam --stdout || true
           ls -la /var/lib/clamav || true
@@ -420,7 +413,6 @@ jobs:
           test -S /var/run/clamav/clamd.ctl
           clamdscan --ping
 
-          # Diagnostic: raw VERSION replies (NUL/newline) for evidence.
           python3 - <<'PY'
           import socket
           path = "/var/run/clamav/clamd.ctl"
