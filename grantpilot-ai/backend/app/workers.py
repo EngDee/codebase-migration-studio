@@ -1,4 +1,4 @@
-"""Celery app — discovery + communications queues with hard safety gates."""
+"""Celery app — discovery + communications + document scan queues with hard safety gates."""
 from __future__ import annotations
 
 import asyncio
@@ -32,6 +32,10 @@ _beat: dict = {
         "task": "app.workers.recover_outbox",
         "schedule": float(os.getenv("GRANTPILOT_OUTBOX_RECOVERY_INTERVAL_SECONDS", "60")),
     },
+    "document-scan-recovery": {
+        "task": "app.workers.recover_document_scans",
+        "schedule": float(os.getenv("GRANTPILOT_SCAN_RECOVERY_INTERVAL_SECONDS", "60")),
+    },
 }
 
 if discovery_live_enabled() and not scheduled_discovery_must_use_fixtures():
@@ -55,6 +59,8 @@ celery_app.conf.update(
         "app.workers.run_discovery": {"queue": "discovery"},
         "app.workers.send_communication": {"queue": "communications"},
         "app.workers.recover_outbox": {"queue": "communications"},
+        "app.workers.process_document_scan": {"queue": "document_scan"},
+        "app.workers.recover_document_scans": {"queue": "document_scan"},
         "app.workers.forbidden_portal_submit": {"queue": "default"},
     },
     worker_prefetch_multiplier=1,
@@ -124,7 +130,6 @@ def run_discovery(
             "errors": ["GRANTPILOT_DISCOVERY_LIVE is not enabled"],
         }
 
-    # Discovery uses the application/catalog DB role (global funding_sources).
     from app.db import SessionLocal
     from app.discovery.hunter import run_grant_hunter
 
@@ -149,7 +154,6 @@ def run_discovery(
 
 @celery_app.task(name="app.workers.send_communication")
 def send_communication(payload: dict | None = None) -> dict:
-    """Process funder email only via durable outbox (no direct SMTP fallback)."""
     payload = payload or {}
     action = payload.get("action") or "send_funder_email"
     try:
@@ -188,7 +192,6 @@ def send_communication(payload: dict | None = None) -> dict:
 
 @celery_app.task(name="app.workers.recover_outbox")
 def recover_outbox() -> dict:
-    """Periodic recovery via worker DB role: reclaim stale + process pending."""
     from app.db import get_worker_session_factory
     from app.services.outbox import (
         list_dispatch_candidates,
@@ -224,6 +227,73 @@ def recover_outbox() -> dict:
 
     out = _run_async(_recover)
     _stamp_activity("outbox_recovery")
+    return out
+
+
+@celery_app.task(name="app.workers.process_document_scan")
+def process_document_scan(payload: dict | None = None) -> dict:
+    """Process one durable document malware scan job."""
+    payload = payload or {}
+    job_id = (payload.get("job_id") or "").strip()
+    if not job_id:
+        return {"status": "rejected", "detail": "job_id required"}
+    organisation_id = (payload.get("organisation_id") or "").strip() or None
+
+    from app.db import get_worker_session_factory
+    from app.services.document_scan_jobs import process_scan_job
+
+    async def _run():
+        WorkerSession = get_worker_session_factory()
+        async with WorkerSession() as db:
+            result = await process_scan_job(
+                db, job_id, expected_organisation_id=organisation_id
+            )
+            await db.commit()
+            return result
+
+    result = _run_async(_run)
+    _stamp_activity("document_scan")
+    return result
+
+
+@celery_app.task(name="app.workers.recover_document_scans")
+def recover_document_scans() -> dict:
+    """Reclaim stale scan leases and process pending/failed jobs."""
+    from app.db import get_worker_session_factory
+    from app.services.document_scan_jobs import (
+        list_scan_candidates,
+        process_scan_job,
+        reclaim_stale_scan_jobs,
+    )
+
+    async def _recover():
+        WorkerSession = get_worker_session_factory()
+        async with WorkerSession() as db:
+            reclaimed = await reclaim_stale_scan_jobs(db)
+            await db.commit()
+
+        async with WorkerSession() as db:
+            candidates = await list_scan_candidates(db)
+            await db.commit()
+
+        results: list[dict] = []
+        for job_id, organisation_id in candidates:
+            async with WorkerSession() as db:
+                r = await process_scan_job(
+                    db, job_id, expected_organisation_id=organisation_id
+                )
+                await db.commit()
+                results.append({"job_id": job_id, "status": r.get("status")})
+
+        return {
+            "status": "ok",
+            "stale_reclaimed": reclaimed,
+            "candidates": len(candidates),
+            "results": results,
+        }
+
+    out = _run_async(_recover)
+    _stamp_activity("document_scan_recovery")
     return out
 
 
