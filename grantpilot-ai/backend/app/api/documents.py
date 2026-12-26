@@ -13,10 +13,13 @@ from app.rbac import require_role
 from app.schemas import DocumentFactOut, DocumentOut
 from app.services.application_versions import lock_application
 from app.services.document_facts import EXTRACTOR_VERSION, extract_facts_from_bytes
+from app.services.document_scan_jobs import dispatch_scan_task, enqueue_document_scan
 from app.services.upload_scan import (
     apply_scan_result,
     initial_scan_status,
+    is_production_env,
     require_document_available,
+    upload_scan_enabled,
 )
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
@@ -77,8 +80,18 @@ async def upload_document(
     )
     db.add(doc)
     await write_audit(db, "document.upload", org_id, ctx["user_id"], meta["filename"])
+
+    scan_job_id = None
+    if is_production_env() or upload_scan_enabled():
+        job = await enqueue_document_scan(db, document=doc, organisation_id=org_id)
+        scan_job_id = job.id
+
     await db.commit()
     await db.refresh(doc)
+
+    if scan_job_id:
+        dispatch_scan_task(scan_job_id, org_id)
+
     return doc
 
 
@@ -127,7 +140,6 @@ async def extract_document_facts(document_id: str, ctx: CurrentContext, db: DbSe
         data, content_type=doc.content_type, filename=doc.filename
     )
 
-    # Replace prior pending extractions for this document (keep confirmed/rejected)
     existing = (
         await db.execute(
             select(DocumentFact).where(
@@ -232,7 +244,6 @@ async def confirm_document_fact(
     if not fact or fact.organisation_id != org_id:
         raise HTTPException(status_code=404, detail="Not found")
 
-    # Applications that currently include this document as evidence
     app_ids = list(
         (
             await db.execute(
@@ -243,7 +254,6 @@ async def confirm_document_fact(
             )
         ).scalars().all()
     )
-    # Deterministic lock order to avoid deadlocks across concurrent confirmations
     for app_id in sorted(set(app_ids)):
         app = await lock_application(db, app_id, org_id)
         if app.status in ("pending_approval", "approved", "submitted"):
