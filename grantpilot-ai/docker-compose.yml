@@ -1,0 +1,113 @@
+# GrantPilot local/staging stack — isolated from CCAK.
+# Usage: cd grantpilot-ai && docker compose up --build
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: grantpilot
+      POSTGRES_PASSWORD: grantpilot
+      POSTGRES_DB: grantpilot
+    ports:
+      - "5433:5432"
+    volumes:
+      - gp_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grantpilot -d grantpilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: grantpilot
+      MINIO_ROOT_PASSWORD: grantpilotsecret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - gp_minio:/data
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - ./backend/.env.docker
+    environment:
+      GRANTPILOT_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@db:5432/grantpilot
+      GRANTPILOT_JWT_SECRET: dev-only-change-me-in-production
+      GRANTPILOT_CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      GRANTPILOT_STORAGE_ROOT: /data/storage
+      GRANTPILOT_REDIS_URL: redis://redis:6379/0
+      GRANTPILOT_SMTP_HOST: mailpit
+      GRANTPILOT_SMTP_PORT: "1025"
+    ports:
+      - "8001:8001"
+    volumes:
+      - gp_storage:/data/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+             python -m app.seed &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8001"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - ./backend/.env.docker
+    environment:
+      GRANTPILOT_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@db:5432/grantpilot
+      GRANTPILOT_JWT_SECRET: dev-only-change-me-in-production
+      GRANTPILOT_REDIS_URL: redis://redis:6379/0
+      GRANTPILOT_STORAGE_ROOT: /data/storage
+    volumes:
+      - gp_storage:/data/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.workers.celery_app worker -Q default,discovery,communications -c 2 -l INFO
+
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      GRANTPILOT_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@db:5432/grantpilot
+      GRANTPILOT_JWT_SECRET: dev-only-change-me-in-production
+      GRANTPILOT_REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+      - worker
+    command: celery -A app.workers.celery_app beat -l INFO
+
+volumes:
+  gp_pgdata:
+  gp_minio:
+  gp_storage:
