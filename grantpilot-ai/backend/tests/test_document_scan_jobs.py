@@ -211,7 +211,7 @@ async def test_stale_processing_reclaim():
         await db.commit()
         assert n == 1
         # Bulk UPDATE does not sync identity-map attributes; expire and re-load.
-        await db.expire_all()
+        db.expire_all()  # sync API — do not await
         refreshed = await db.get(DocumentScanJob, job_id)
         assert refreshed is not None
         assert refreshed.status == JOB_FAILED
