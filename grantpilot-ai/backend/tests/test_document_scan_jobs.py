@@ -4,13 +4,11 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
 
-from app.config import reload_settings
+from app.config import get_settings, reload_settings
 from app.db import Base, SessionLocal, engine, init_db
 from app.models import Document, Organisation
 from app.models_document_scan import DocumentScanJob
@@ -48,8 +46,10 @@ def _base_env(monkeypatch, **extra):
 def _env(monkeypatch, tmp_path):
     _base_env(monkeypatch, GRANTPILOT_STORAGE_ROOT=str(tmp_path / "store"))
     yield
+    # Do not reload_settings here — monkeypatch still holds patched env.
+    # conftest clears the cache after all fixture teardowns complete.
     storage_service.get_backend.cache_clear()
-    reload_settings()
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -192,7 +192,8 @@ async def test_storage_hash_mismatch_fails_closed():
         assert result["status"] == JOB_FAILED
         assert result["detail"] == "storage_hash_mismatch"
         assert scanner.calls == 0
-        doc2 = await db.get(Document, (await db.get(DocumentScanJob, job_id)).document_id)
+        job_row = await db.get(DocumentScanJob, job_id)
+        doc2 = await db.get(Document, job_row.document_id)
         assert doc2.scan_status == SCAN_PENDING
 
 
@@ -204,11 +205,15 @@ async def test_stale_processing_reclaim():
         job.status = JOB_PROCESSING
         job.leased_at = datetime.now(timezone.utc) - timedelta(hours=2)
         await db.commit()
+        job_id = job.id
 
         n = await reclaim_stale_scan_jobs(db)
         await db.commit()
         assert n == 1
-        refreshed = await db.get(DocumentScanJob, job.id)
+        # Bulk UPDATE does not sync identity-map attributes; expire and re-load.
+        await db.expire_all()
+        refreshed = await db.get(DocumentScanJob, job_id)
+        assert refreshed is not None
         assert refreshed.status == JOB_FAILED
         assert "stale" in (refreshed.last_error or "")
 

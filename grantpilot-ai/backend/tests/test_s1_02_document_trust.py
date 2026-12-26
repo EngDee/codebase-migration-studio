@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
-from app.config import reload_settings
+from app.config import get_settings, reload_settings
 from app.services.scanner.clamav import EICAR_TEST_SIGNATURE
 from app.services.scanner.protocol import ScanOutcome, get_scanner
 from app.services.scanner.unavailable import UnavailableScanner
@@ -34,7 +34,8 @@ def _base_env(monkeypatch, **extra):
 @pytest.fixture(autouse=True)
 def _restore_settings():
     yield
-    reload_settings()
+    # Cache clear only — do not reload while monkeypatch still holds env.
+    get_settings.cache_clear()
 
 
 def _doc(**kwargs):
