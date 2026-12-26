@@ -67,14 +67,17 @@ def parse_signature_datetime(date_raw: str | None) -> datetime | None:
     s = date_raw.strip()
     if not s:
         return None
-    for fmt in _SIG_DATE_FORMATS:
-        try:
-            dt = datetime.strptime(s, fmt)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt
-        except ValueError:
-            continue
+    # clamd ctime often pads single-digit days with a double space ("Mar  2").
+    s_norm = re.sub(r"\s+", " ", s)
+    for candidate in (s_norm, s):
+        for fmt in _SIG_DATE_FORMATS:
+            try:
+                dt = datetime.strptime(candidate, fmt)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt
+            except ValueError:
+                continue
     try:
         dt = parsedate_to_datetime(s)
         if dt.tzinfo is None:
