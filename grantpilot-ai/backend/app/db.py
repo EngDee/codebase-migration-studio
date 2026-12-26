@@ -105,5 +105,8 @@ async def set_tenant_guc(session: AsyncSession, organisation_id: str) -> None:
 
 async def init_db() -> None:
     """Dev/test helper — production should use Alembic only."""
+    # Register all ORM tables (including DocumentScanJob) before create_all
+    import app.models_registry  # noqa: F401
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
