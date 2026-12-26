@@ -4,6 +4,7 @@ R2/R3: freeze only documents already associated via application_documents.
 Never create associations during freeze. Never accept a subset override.
 R5: serialize version-number allocation with SELECT FOR UPDATE on the application row.
 R6: budget_snapshot is always null in Stage 2A (out of scope).
+S1-02: freeze only trusted documents (bound clean scan verdict).
 
 Package-hash verification recomputes the frozen *manifest* only.
 Underlying file bytes are verified separately via evidence_object_integrity.
@@ -33,6 +34,7 @@ from app.services.package_hash import (
     compute_package_hash,
     opportunity_snapshot,
 )
+from app.services.upload_scan import require_documents_trusted
 
 
 def _loads(raw: str | None) -> Any:
@@ -140,6 +142,7 @@ async def freeze_application_version(
 
     ``document_ids`` is rejected when provided (use PUT .../documents to change selection).
     Does not create ApplicationDocument rows.
+    S1-02: every associated document must be trusted.
     """
     if application.organisation_id != organisation_id:
         raise HTTPException(status_code=404, detail="Application not found")
@@ -174,6 +177,7 @@ async def freeze_application_version(
                 "Associate evidence via PUT /applications/{id}/documents before freeze."
             ),
         )
+    require_documents_trusted(docs, action="application_freeze")
     selected_doc_ids = {d.id for d in docs}
 
     facts: list[DocumentFact] = list(
