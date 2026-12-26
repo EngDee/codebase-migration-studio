@@ -39,6 +39,9 @@ jobs:
       PYTHONPATH: "."
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Application code under test is the required baseline, not the workflow commit.
+          ref: 48045286508f7621e754b8c8483687eeda4b726a
 
       - name: Record baseline and source hash
         working-directory: .
@@ -46,8 +49,8 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/s1-01-logs
           {
-            echo "HEAD=$(git rev-parse HEAD)"
-            echo "EXPECTED=48045286508f7621e754b8c8483687eeda4b726a"
+            echo "CHECKED_OUT=$(git rev-parse HEAD)"
+            echo "EXPECTED_BASELINE=48045286508f7621e754b8c8483687eeda4b726a"
             test "$(git rev-parse HEAD)" = "48045286508f7621e754b8c8483687eeda4b726a"
             ORIG=$(sha256sum grantpilot-ai/backend/app/services/application_versions.py | awk '{print $1}')
             echo "ORIG_SHA256=$ORIG"
@@ -134,7 +137,6 @@ jobs:
           NEG_EXIT=${PIPESTATUS[0]}
           set -e
           echo "NEGATIVE_EXIT=$NEG_EXIT" | tee -a /tmp/s1-01-logs/negative_control.txt
-          # Expect failure (non-zero). Exit 0 from this step only if the test failed as intended.
           if [ "$NEG_EXIT" -eq 0 ]; then
             echo "NEGATIVE_CONTROL_UNEXPECTED_PASS" | tee -a /tmp/s1-01-logs/negative_control.txt
             exit 42
