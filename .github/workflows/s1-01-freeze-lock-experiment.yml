@@ -1,0 +1,162 @@
+name: S1-01 Freeze Lock Experiment
+
+on:
+  push:
+    branches:
+      - experiment/s1-01-freeze-neg-*
+
+permissions:
+  contents: read
+
+jobs:
+  s1-01:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grantpilot-ai/backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: grantpilot
+          POSTGRES_PASSWORD: grantpilot
+          POSTGRES_DB: grantpilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grantpilot -d grantpilot"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      GRANTPILOT_ENV: test
+      GRANTPILOT_SMTP_DRY_RUN: "true"
+      GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
+      GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
+      GRANTPILOT_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot
+      GRANTPILOT_RLS_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot
+      GRANTPILOT_WORKER_DATABASE_URL: postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record baseline and source hash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/s1-01-logs
+          {
+            echo "HEAD=$(git rev-parse HEAD)"
+            echo "EXPECTED=48045286508f7621e754b8c8483687eeda4b726a"
+            test "$(git rev-parse HEAD)" = "48045286508f7621e754b8c8483687eeda4b726a"
+            ORIG=$(sha256sum grantpilot-ai/backend/app/services/application_versions.py | awk '{print $1}')
+            echo "ORIG_SHA256=$ORIG"
+            echo "$ORIG" > /tmp/s1-01-logs/orig_sha256.txt
+            echo "EXPECTED_SHA256=13f4d8a2d7d1b7ea7bf31f0094c744765376677d7d8bfce7dc547e960c789b34"
+            test "$ORIG" = "13f4d8a2d7d1b7ea7bf31f0094c744765376677d7d8bfce7dc547e960c789b34"
+          } | tee /tmp/s1-01-logs/baseline.txt
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: PostgreSQL version and isolation level
+        run: |
+          set -euo pipefail
+          python - <<'PY' | tee /tmp/s1-01-logs/postgres_meta.txt
+          import psycopg
+          conn = psycopg.connect("postgresql://grantpilot:grantpilot@localhost:5432/grantpilot", autocommit=True)
+          with conn.cursor() as cur:
+              cur.execute("SELECT version()")
+              print("version:", cur.fetchone()[0])
+              cur.execute("SHOW transaction_isolation")
+              print("transaction_isolation:", cur.fetchone()[0])
+              cur.execute("SHOW default_transaction_isolation")
+              print("default_transaction_isolation:", cur.fetchone()[0])
+          conn.close()
+          PY
+
+      - name: Alembic upgrade head
+        run: |
+          set -euo pipefail
+          alembic upgrade head
+          python - <<'PY' | tee /tmp/s1-01-logs/alembic_head.txt
+          import psycopg
+          conn = psycopg.connect("postgresql://grantpilot:grantpilot@localhost:5432/grantpilot", autocommit=True)
+          with conn.cursor() as cur:
+              cur.execute("SELECT version_num FROM alembic_version")
+              rev = cur.fetchone()[0]
+              print("alembic_version:", rev)
+              assert rev == "20261225_0025", rev
+          conn.close()
+          PY
+
+      - name: Positive control — full fact_freeze_race suite
+        run: |
+          set -euo pipefail
+          set +e
+          pytest -vv tests/test_postgres_fact_freeze_race.py --tb=short 2>&1 | tee /tmp/s1-01-logs/positive_control.txt
+          POS_EXIT=${PIPESTATUS[0]}
+          set -e
+          echo "POSITIVE_EXIT=$POS_EXIT" | tee -a /tmp/s1-01-logs/positive_control.txt
+          test "$POS_EXIT" -eq 0
+
+      - name: Negative control — remove freeze-side lock_application only
+        run: |
+          set -euo pipefail
+          TARGET=app/services/application_versions.py
+          cp "$TARGET" /tmp/s1-01-logs/application_versions.py.before
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("app/services/application_versions.py")
+          text = path.read_text()
+          old = "    app = await lock_application(db, application.id, organisation_id)\n    assert_freeze_status(app)\n"
+          new = (
+              "    # S1-01 NEGATIVE CONTROL: freeze-side lock intentionally removed\n"
+              "    app = application\n"
+              "    if app.organisation_id != organisation_id:\n"
+              "        raise HTTPException(status_code=404, detail=\"Application not found\")\n"
+              "    assert_freeze_status(app)\n"
+          )
+          if old not in text:
+              raise SystemExit("lock_application call site not found for surgical removal")
+          path.write_text(text.replace(old, new, 1))
+          print("removed freeze-side await lock_application(...)")
+          PY
+          sha256sum "$TARGET" | tee /tmp/s1-01-logs/mutated_sha256.txt
+          set +e
+          pytest -vv tests/test_postgres_fact_freeze_race.py::test_ordered_confirm_first_freeze_sees_confirmed_fact --tb=short 2>&1 | tee /tmp/s1-01-logs/negative_control.txt
+          NEG_EXIT=${PIPESTATUS[0]}
+          set -e
+          echo "NEGATIVE_EXIT=$NEG_EXIT" | tee -a /tmp/s1-01-logs/negative_control.txt
+          # Expect failure (non-zero). Exit 0 from this step only if the test failed as intended.
+          if [ "$NEG_EXIT" -eq 0 ]; then
+            echo "NEGATIVE_CONTROL_UNEXPECTED_PASS" | tee -a /tmp/s1-01-logs/negative_control.txt
+            exit 42
+          fi
+          echo "NEGATIVE_CONTROL_FAILED_AS_EXPECTED" | tee -a /tmp/s1-01-logs/negative_control.txt
+
+      - name: Restore source and verify original hash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cp /tmp/s1-01-logs/application_versions.py.before grantpilot-ai/backend/app/services/application_versions.py
+          RESTORED=$(sha256sum grantpilot-ai/backend/app/services/application_versions.py | awk '{print $1}')
+          ORIG=$(cat /tmp/s1-01-logs/orig_sha256.txt)
+          echo "RESTORED_SHA256=$RESTORED" | tee /tmp/s1-01-logs/restored_sha256.txt
+          test "$RESTORED" = "$ORIG"
+          test "$RESTORED" = "13f4d8a2d7d1b7ea7bf31f0094c744765376677d7d8bfce7dc547e960c789b34"
+          echo "hash_restore_ok" | tee -a /tmp/s1-01-logs/restored_sha256.txt
+
+      - name: Upload S1-01 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s1-01-freeze-lock-logs
+          path: /tmp/s1-01-logs/
+          if-no-files-found: error
