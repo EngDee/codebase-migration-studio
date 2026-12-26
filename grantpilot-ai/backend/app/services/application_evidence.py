@@ -1,7 +1,10 @@
-"""Application-scoped document and confirmed-fact selection (Stage 2A R3).
+"""Application-scoped document and confirmed-fact selection (Stage 2A R3 / S1-02).
 
 Proposals and freezes must use application_documents associations — never the
 full organisation document inventory by default.
+
+S1-02: only trusted documents (bound clean scan verdict) may be associated or
+included in evidence fingerprints used for freeze/proposal.
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from app.services.evidence_fingerprint import (
     EvidenceFingerprintError,
     compute_evidence_fingerprint,
 )
+from app.services.upload_scan import require_document_available, require_documents_trusted
 
 
 async def list_application_documents(
@@ -107,6 +111,7 @@ async def load_evidence_for_fingerprint(
     """Load associated docs + confirmed facts and compute canonical fingerprint.
 
     Raises HTTPException 400 on empty selection or invalid/missing hashes.
+    Raises on untrusted (pending/quarantined/stale) documents — S1-02.
     """
     docs = await list_application_documents(
         db, application_id=application_id, organisation_id=organisation_id
@@ -119,6 +124,7 @@ async def load_evidence_for_fingerprint(
                 "Associate evidence via PUT /applications/{id}/documents first."
             ),
         )
+    require_documents_trusted(docs, action="evidence_fingerprint")
     doc_ids = [d.id for d in docs]
     facts = await confirmed_facts_for_documents(
         db, organisation_id=organisation_id, document_ids=doc_ids
@@ -139,25 +145,33 @@ async def set_application_documents(
     organisation_id: str,
     document_ids: list[str],
 ) -> list[str]:
-    """Replace application evidence associations with the given org-owned docs."""
+    """Replace application evidence associations with the given org-owned docs.
+
+    S1-02: each document must be trusted (bound clean verdict) before association.
+    """
     requested = list(dict.fromkeys([d for d in document_ids if d]))
     if requested:
         found = list(
             (
                 await db.execute(
-                    select(Document.id).where(
+                    select(Document).where(
                         Document.organisation_id == organisation_id,
                         Document.id.in_(requested),
                     )
                 )
             ).scalars().all()
         )
-        found_set = set(found)
-        missing = [d for d in requested if d not in found_set]
+        found_map = {d.id: d for d in found}
+        missing = [d for d in requested if d not in found_map]
         if missing:
             raise HTTPException(
                 status_code=400,
                 detail=f"Document(s) not accessible in this organisation: {missing[0]}",
+            )
+        for doc_id in requested:
+            require_document_available(
+                found_map[doc_id],
+                action="evidence_association",
             )
 
     existing = list(
