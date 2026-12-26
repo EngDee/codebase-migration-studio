@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import struct
+import subprocess
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -23,26 +24,21 @@ DEFAULT_TIMEOUT_SECONDS = 30
 CHUNK = 2048
 DEFAULT_MAX_DB_AGE_HOURS = 168
 
-# zINSTREAM replies are a single line: "stream: OK" or "stream: <sig> FOUND".
 _CLEAN_RE = re.compile(r"^stream: OK$")
 _FOUND_RE = re.compile(r"^stream: .+ FOUND$")
 _ERROR_RE = re.compile(r"^stream: .+ ERROR$")
-# ClamAV VERSION: "ClamAV x.y.z/<db>/<date>" — date may be ctime or RFC2822.
 _VERSION_RE = re.compile(
     r"^ClamAV\s+(?P<engine>\S+)/(?P<db>\d+)/(?P<date>.+)$"
 )
-
-# Explicit formats observed from clamd VERSION (after NUL strip).
 _SIG_DATE_FORMATS = (
-    "%a %b %d %H:%M:%S %Y",  # Sat Dec 26 07:54:57 2026
+    "%a %b %d %H:%M:%S %Y",
     "%a %b %d %H:%M:%S %Y %Z",
     "%d %b %Y %H:%M %Z",
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%dT%H:%M:%S%z",
     "%Y-%m-%dT%H:%M:%SZ",
 )
-
-# Command variants: some clamd builds answer one form and reject others.
+# Some clamd builds reject VERSION outside IDSESSION or return COMMAND UNAVAILABLE.
 _VERSION_COMMANDS = (
     b"nVERSION\n",
     b"zVERSION\0",
@@ -51,10 +47,6 @@ _VERSION_COMMANDS = (
 
 
 def normalize_clamd_response(raw: str | bytes | None) -> str:
-    """Strip protocol terminators and outer whitespace without inventing content.
-
-    clamd z-protocol terminates replies with NUL; n-protocol uses newline.
-    """
     if raw is None:
         return ""
     if isinstance(raw, bytes):
@@ -67,13 +59,11 @@ def normalize_clamd_response(raw: str | bytes | None) -> str:
 
 
 def parse_signature_datetime(date_raw: str | None) -> datetime | None:
-    """Parse clamd signature database date. Never invent a timestamp."""
     if not date_raw:
         return None
     s = date_raw.strip()
     if not s:
         return None
-    # clamd ctime often pads single-digit days with a double space ("Mar  2").
     s_norm = re.sub(r"\s+", " ", s)
     for candidate in (s_norm, s):
         for fmt in _SIG_DATE_FORMATS:
@@ -94,7 +84,6 @@ def parse_signature_datetime(date_raw: str | None) -> datetime | None:
 
 
 def parse_clamd_instream_line(raw: str | bytes | None) -> ScanOutcome:
-    """Classify one complete clamd response line. Unknown is never CLEAN."""
     text = normalize_clamd_response(raw)
     if not text:
         return ScanOutcome.INVALID_RESPONSE
@@ -116,7 +105,6 @@ def parse_clamd_instream_line(raw: str | bytes | None) -> ScanOutcome:
 def parse_clamd_version(
     raw: str | bytes | None,
 ) -> tuple[str | None, str | None, datetime | None, str | None]:
-    """Return (engine, signature_db, signature_datetime, raw_date_string)."""
     text = normalize_clamd_response(raw)
     if not text:
         return None, None, None, None
@@ -135,7 +123,6 @@ def signature_is_fresh(
     now: datetime | None = None,
     max_age_hours: float | None = None,
 ) -> bool:
-    """False when the database timestamp is missing, stale, or implausibly future."""
     if sig_at is None:
         return False
     hours = max_age_hours
@@ -148,6 +135,25 @@ def signature_is_fresh(
     if age_seconds < -3600:
         return False
     return age_seconds <= hours * 3600
+
+
+def _clamscan_version_banner() -> str | None:
+    """Local engine banner: 'ClamAV eng/db/date' (same DB clamd loads)."""
+    try:
+        proc = subprocess.run(
+            ["clamscan", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("ClamAV "):
+            return line[:256]
+    return None
 
 
 class ClamAVScanner:
@@ -190,7 +196,6 @@ class ClamAVScanner:
         return sock
 
     def _recv_line(self, sock: socket.socket) -> str:
-        """Read one clamd reply. Terminates on NUL (z-protocol) or newline."""
         buf = b""
         while len(buf) < 8192:
             if b"\x00" in buf or b"\n" in buf:
@@ -204,7 +209,11 @@ class ClamAVScanner:
         return buf.decode("utf-8", errors="replace")
 
     def read_version(self) -> str | None:
-        """Probe VERSION using n-/z-/classic forms; keep first parseable banner."""
+        """Daemon VERSION first; fall back to clamscan --version banner.
+
+        Scan bytes still go through clamd INSTREAM. Banner is only used for
+        engine/db/freshness metadata (fail-closed if neither source parses).
+        """
         last_raw: str | None = None
         for cmd in _VERSION_COMMANDS:
             try:
@@ -228,10 +237,17 @@ class ClamAVScanner:
             if engine and db and sig_at is not None:
                 self._version_raw = last_raw
                 return self._version_raw
-            # Prefer a ClamAV-looking banner even if date parse failed.
             if engine and db:
                 self._version_raw = last_raw
                 return self._version_raw
+
+        banner = _clamscan_version_banner()
+        if banner:
+            engine, db, sig_at, _ = parse_clamd_version(banner)
+            if engine and db:
+                self._version_raw = banner[:256]
+                return self._version_raw
+
         self._version_raw = last_raw
         return self._version_raw
 
