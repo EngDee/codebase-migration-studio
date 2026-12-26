@@ -31,6 +31,12 @@ def _base_env(monkeypatch, **extra):
     reload_settings()
 
 
+@pytest.fixture(autouse=True)
+def _restore_settings():
+    yield
+    reload_settings()
+
+
 def _doc(**kwargs):
     d = MagicMock()
     d.scan_status = kwargs.get("scan_status", SCAN_PENDING)

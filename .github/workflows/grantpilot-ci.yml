@@ -229,7 +229,7 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT version_num FROM alembic_version")
               rev = cur.fetchone()[0]
-              assert rev == "20261225_0025", rev
+              assert rev == "20261226_0027", rev
 
               for name in (
                   "uq_document_facts_id_doc_org",
@@ -240,6 +240,16 @@ jobs:
                       "SELECT 1 FROM pg_constraint WHERE conname = %s", (name,)
                   )
                   assert cur.fetchone(), f"missing {name}"
+
+              cur.execute(
+                  "SELECT 1 FROM information_schema.tables WHERE table_name='document_scan_jobs'"
+              )
+              assert cur.fetchone(), "missing document_scan_jobs"
+              cur.execute(
+                  "SELECT relrowsecurity FROM pg_class WHERE relname='document_scan_jobs'"
+              )
+              rls = cur.fetchone()
+              assert rls and rls[0] is True, "document_scan_jobs RLS not enabled"
 
               for col in ("scan_status", "scan_result", "scanned_at", "scan_content_hash"):
                   cur.execute(
@@ -260,7 +270,7 @@ jobs:
                   (avf,),
               )
               assert cur.fetchone()[0] == "R-POP"
-              print("populated migration rehearsal OK: revision=20261225_0025 constraints+rows intact")
+              print("populated migration rehearsal OK: revision=20261226_0027 constraints+rows intact")
           conn.close()
           PY
       - name: Grant table privileges to app and worker roles

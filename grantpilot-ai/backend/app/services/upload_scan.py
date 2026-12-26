@@ -95,6 +95,8 @@ def is_document_trusted(doc: Document) -> bool:
     status = _normalized_status(doc)
     if status == SCAN_QUARANTINED:
         return False
+    if getattr(doc, "trust_revoked_at", None) is not None:
+        return False
     if status == SCAN_PENDING:
         return False
     if status != SCAN_AVAILABLE:
@@ -138,6 +140,15 @@ def require_document_available(doc: Document, *, action: str) -> None:
         raise HTTPException(
             status_code=403,
             detail=f"Document is quarantined; {action} is not permitted",
+        )
+    if getattr(doc, "trust_revoked_at", None) is not None:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Document trust has been revoked"
+                f" ({getattr(doc, 'trust_revoke_reason', None) or 'policy'}); "
+                f"{action} is not permitted until revalidation"
+            ),
         )
     if status == SCAN_PENDING:
         raise HTTPException(

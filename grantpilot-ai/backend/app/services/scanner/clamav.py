@@ -1,25 +1,103 @@
 """ClamAV adapter via clamd INSTREAM protocol.
 
-Uses stdlib sockets only — no mandatory extra dependency.
-Designed for isolated CI / local clamd. Production activation is a deploy
-boundary outside S1-02 acceptance (daemon must not be assumed live).
+Uses stdlib sockets only. Only a complete documented clean response may be CLEAN.
 """
 from __future__ import annotations
 
 import os
+import re
 import socket
 import struct
-from typing import BinaryIO
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from app.services.scanner.protocol import ScanOutcome, ScanVerdict
 
-# EICAR standard test string (harmless; recognised by AV engines)
+# EICAR standard test string (harmless; recognised by AV engines). 68 bytes.
 EICAR_TEST_SIGNATURE = (
     b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 )
 
 DEFAULT_TIMEOUT_SECONDS = 30
 CHUNK = 2048
+DEFAULT_MAX_DB_AGE_HOURS = 168
+
+# zINSTREAM replies are a single line: "stream: OK" or "stream: <sig> FOUND".
+_CLEAN_RE = re.compile(r"^stream: OK$")
+_FOUND_RE = re.compile(r"^stream: .+ FOUND$")
+_ERROR_RE = re.compile(r"^stream: .+ ERROR$")
+# ClamAV VERSION: "ClamAV x.y.z/<db>/<rfc2822 date>"
+_VERSION_RE = re.compile(
+    r"^ClamAV\s+(?P<engine>\S+)/(?P<db>\d+)/(?P<date>.+)$"
+)
+
+
+def parse_clamd_instream_line(raw: str) -> ScanOutcome:
+    """Classify one complete clamd response line. Unknown is never CLEAN.
+
+    Extra lines, prefixes, 'NOT OK', empty, and truncated text are invalid.
+    """
+    if raw is None:
+        return ScanOutcome.INVALID_RESPONSE
+    text = raw.replace("\x00", "")
+    if "\n" in text.strip("\n") and text.strip().count("\n") >= 1:
+        # More than one logical line (trailing data).
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if len(lines) != 1:
+            return ScanOutcome.INVALID_RESPONSE
+        text = lines[0]
+    line = text.strip()
+    if not line:
+        return ScanOutcome.INVALID_RESPONSE
+    if not line.startswith("stream:"):
+        return ScanOutcome.INVALID_RESPONSE
+    if _CLEAN_RE.match(line):
+        return ScanOutcome.CLEAN
+    if _FOUND_RE.match(line):
+        return ScanOutcome.INFECTED
+    if _ERROR_RE.match(line) or "ERROR" in line:
+        return ScanOutcome.ERROR
+    return ScanOutcome.INVALID_RESPONSE
+
+
+def parse_clamd_version(raw: str | None) -> tuple[str | None, str | None, datetime | None]:
+    """Return (engine_version, signature_db_version, signature_datetime)."""
+    if not raw:
+        return None, None, None
+    line = raw.strip().splitlines()[0].strip()
+    m = _VERSION_RE.match(line)
+    if not m:
+        return (line[:128] or None), None, None
+    sig_at = None
+    try:
+        sig_at = parsedate_to_datetime(m.group("date").strip())
+        if sig_at.tzinfo is None:
+            sig_at = sig_at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError, IndexError):
+        sig_at = None
+    return m.group("engine"), m.group("db"), sig_at
+
+
+def signature_is_fresh(
+    sig_at: datetime | None,
+    *,
+    now: datetime | None = None,
+    max_age_hours: float | None = None,
+) -> bool:
+    """False when the database timestamp is missing or older than the policy window.
+
+    VERSION succeeding is not freshness.
+    """
+    if sig_at is None:
+        return False
+    hours = max_age_hours
+    if hours is None:
+        hours = float(os.getenv("GRANTPILOT_CLAMAV_MAX_DB_AGE_HOURS", str(DEFAULT_MAX_DB_AGE_HOURS)))
+    now = now or datetime.now(timezone.utc)
+    if sig_at.tzinfo is None:
+        sig_at = sig_at.replace(tzinfo=timezone.utc)
+    age = now - sig_at
+    return age.total_seconds() <= hours * 3600 and age.total_seconds() >= -3600
 
 
 class ClamAVScanner:
@@ -30,6 +108,7 @@ class ClamAVScanner:
         port: int | None = None,
         unix_socket: str | None = None,
         timeout: float | None = None,
+        max_db_age_hours: float | None = None,
     ):
         self.host = host if host is not None else os.getenv("GRANTPILOT_CLAMAV_HOST", "127.0.0.1")
         self.port = port if port is not None else int(os.getenv("GRANTPILOT_CLAMAV_PORT", "3310"))
@@ -43,7 +122,8 @@ class ClamAVScanner:
             if timeout is not None
             else float(os.getenv("GRANTPILOT_CLAMAV_TIMEOUT", str(DEFAULT_TIMEOUT_SECONDS)))
         )
-        self._version_cache: str | None = None
+        self.max_db_age_hours = max_db_age_hours
+        self._version_raw: str | None = None
 
     def identity(self) -> str:
         return "clamav"
@@ -61,112 +141,70 @@ class ClamAVScanner:
 
     def _recv_line(self, sock: socket.socket) -> str:
         buf = b""
-        while not buf.endswith(b"\n") and len(buf) < 4096:
+        while b"\n" not in buf and len(buf) < 8192:
             chunk = sock.recv(256)
             if not chunk:
                 break
             buf += chunk
-        return buf.decode("utf-8", errors="replace").strip()
+        # Keep any trailing bytes so the parser can reject extra data.
+        return buf.decode("utf-8", errors="replace")
 
-    def engine_version(self) -> str | None:
-        if self._version_cache is not None:
-            return self._version_cache
+    def read_version(self) -> str | None:
         try:
             sock = self._connect()
             try:
                 sock.sendall(b"zVERSION\0")
-                line = self._recv_line(sock)
-                self._version_cache = line[:128] if line else None
-                return self._version_cache
+                line = self._recv_line(sock).strip()
+                self._version_raw = line[:256] if line else None
+                return self._version_raw
             finally:
                 sock.close()
         except OSError:
             return None
 
     def scan_bytes(self, data: bytes, *, content_hash: str) -> ScanVerdict:
-        version = self.engine_version()
+        version_raw = self._version_raw or self.read_version()
+        engine, db, sig_at = parse_clamd_version(version_raw)
+        fresh = signature_is_fresh(sig_at, max_age_hours=self.max_db_age_hours)
+        base = dict(
+            content_hash=content_hash,
+            scanner_id="clamav",
+            scanner_version=engine or version_raw,
+            signature_version=db,
+        )
         try:
             sock = self._connect()
         except OSError as exc:
             return ScanVerdict(
                 outcome=ScanOutcome.UNAVAILABLE,
-                content_hash=content_hash,
-                scanner_id="clamav",
-                scanner_version=version,
                 detail=f"clamd connect failed: {exc}",
+                **base,
             )
-
         try:
-            # zINSTREAM protocol
             sock.sendall(b"zINSTREAM\0")
             offset = 0
-            while offset < len(data):
-                piece = data[offset : offset + CHUNK]
+            view = data
+            while offset < len(view):
+                piece = view[offset : offset + CHUNK]
                 offset += len(piece)
                 sock.sendall(struct.pack(">I", len(piece)) + piece)
-            sock.sendall(struct.pack(">I", 0))  # end stream
+            sock.sendall(struct.pack(">I", 0))
             response = self._recv_line(sock)
         except socket.timeout:
-            return ScanVerdict(
-                outcome=ScanOutcome.TIMEOUT,
-                content_hash=content_hash,
-                scanner_id="clamav",
-                scanner_version=version,
-                detail="clamd INSTREAM timed out",
-            )
+            return ScanVerdict(outcome=ScanOutcome.TIMEOUT, detail="clamd INSTREAM timed out", **base)
         except OSError as exc:
-            return ScanVerdict(
-                outcome=ScanOutcome.ERROR,
-                content_hash=content_hash,
-                scanner_id="clamav",
-                scanner_version=version,
-                detail=f"clamd IO error: {exc}",
-            )
+            return ScanVerdict(outcome=ScanOutcome.ERROR, detail=f"clamd IO error: {exc}", **base)
         finally:
             try:
                 sock.close()
             except OSError:
                 pass
 
-        if not response:
-            return ScanVerdict(
-                outcome=ScanOutcome.INVALID_RESPONSE,
-                content_hash=content_hash,
-                scanner_id="clamav",
-                scanner_version=version,
-                detail="empty clamd response",
-            )
-
-        # Typical: "stream: OK" or "stream: Eicar-Signature FOUND"
-        upper = response.upper()
-        if upper.endswith("OK") or " OK" in upper or upper == "OK":
-            return ScanVerdict(
-                outcome=ScanOutcome.CLEAN,
-                content_hash=content_hash,
-                scanner_id="clamav",
-                scanner_version=version,
-                detail=response[:200],
-            )
-        if "FOUND" in upper:
-            return ScanVerdict(
-                outcome=ScanOutcome.INFECTED,
-                content_hash=content_hash,
-                scanner_id="clamav",
-                scanner_version=version,
-                detail=response[:200],
-            )
-        if "ERROR" in upper:
+        outcome = parse_clamd_instream_line(response)
+        if outcome == ScanOutcome.CLEAN and not fresh:
             return ScanVerdict(
                 outcome=ScanOutcome.ERROR,
-                content_hash=content_hash,
-                scanner_id="clamav",
-                scanner_version=version,
-                detail=response[:200],
+                detail="signature database missing or older than policy; refusing CLEAN",
+                **base,
             )
-        return ScanVerdict(
-            outcome=ScanOutcome.INVALID_RESPONSE,
-            content_hash=content_hash,
-            scanner_id="clamav",
-            scanner_version=version,
-            detail=f"unrecognised clamd response: {response[:200]}",
-        )
+        return ScanVerdict(outcome=outcome, detail=(response or "")[:200], **base)

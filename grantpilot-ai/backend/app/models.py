@@ -210,6 +210,8 @@ class Document(Base):
     # Hash of the bytes the scan decision was made against (must match content_hash)
     scan_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trust_revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trust_revoke_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
