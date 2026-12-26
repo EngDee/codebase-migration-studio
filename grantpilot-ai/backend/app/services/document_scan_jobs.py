@@ -5,6 +5,7 @@ with stale-processing reclaim for worker crash recovery.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,12 +14,15 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import storage as storage_service
-from app.models import Document, DocumentScanJob
+from app.models import Document
+from app.models_document_scan import DocumentScanJob
 from app.services.scanner import ScanOutcome, get_scanner
 from app.services.upload_scan import (
     DOCUMENT_TRUST_POLICY_VERSION,
     SCAN_PENDING,
     apply_scan_result,
+    is_production_env,
+    upload_scan_enabled,
 )
 
 JOB_PENDING = "pending"
@@ -63,13 +67,8 @@ async def enqueue_document_scan(
         policy_version=DOCUMENT_TRUST_POLICY_VERSION,
     )
     db.add(job)
-    # Ensure document remains pending until job completes
-    if not document.scan_status or document.scan_status == "available":
-        # Only force pending when a real scan path is expected
-        from app.services.upload_scan import upload_scan_enabled, is_production_env
-
-        if is_production_env() or upload_scan_enabled():
-            document.scan_status = SCAN_PENDING
+    if is_production_env() or upload_scan_enabled():
+        document.scan_status = SCAN_PENDING
     await db.flush()
     return job
 
@@ -175,12 +174,10 @@ async def process_scan_job(
     except Exception as exc:  # noqa: BLE001
         job.attempts = (job.attempts or 0) + 1
         job.last_error = f"storage_read:{exc}"[:2000]
-        job.status = JOB_FAILED if job.attempts >= MAX_ATTEMPTS else JOB_FAILED
+        job.status = JOB_FAILED
         job.updated_at = datetime.now(timezone.utc)
         await db.flush()
         return {"status": JOB_FAILED, "detail": str(exc)}
-
-    import hashlib
 
     actual_hash = hashlib.sha256(data).hexdigest()
     if actual_hash != job.content_hash:
@@ -211,7 +208,6 @@ async def process_scan_job(
         apply_scan_result(doc, clean=False, result=(verdict.detail or "infected")[:64])
         job.status = JOB_COMPLETED
     else:
-        # Fail closed — leave document pending_scan; mark job failed for retry
         doc.scan_status = SCAN_PENDING
         job.status = JOB_FAILED
         job.last_error = f"fail_closed:{verdict.outcome.value}:{verdict.detail or ''}"[:2000]
@@ -228,7 +224,6 @@ async def process_scan_job(
 
 
 def dispatch_scan_task(job_id: str, organisation_id: str) -> dict[str, Any]:
-    """Enqueue Celery scan task after commit; inline in test/eager mode."""
     env = (os.getenv("GRANTPILOT_ENV") or "development").lower()
     eager = os.getenv("GRANTPILOT_CELERY_TASK_ALWAYS_EAGER", "").lower() in (
         "1",
