@@ -43,6 +43,9 @@ def _doc(**kwargs):
     d.scan_result = kwargs.get("scan_result", None)
     d.scan_content_hash = kwargs.get("scan_content_hash", None)
     d.content_hash = kwargs.get("content_hash", "a" * 64)
+    # Spec must be explicit: MagicMock otherwise invents truthy attributes.
+    d.trust_revoked_at = kwargs.get("trust_revoked_at", None)
+    d.trust_revoke_reason = kwargs.get("trust_revoke_reason", None)
     return d
 
 
@@ -133,3 +136,29 @@ def test_bound_clean_trusted_production(monkeypatch):
     )
     assert is_document_trusted(doc) is True
     require_document_available(doc, action="application_freeze")
+
+
+def test_revoked_trust_blocks_even_if_available(monkeypatch):
+    from datetime import datetime, timezone
+
+    _base_env(
+        monkeypatch,
+        GRANTPILOT_ENV="production",
+        GRANTPILOT_WORKER_DATABASE_URL="postgresql+asyncpg://grantpilot_worker:x@localhost/grantpilot",
+        GRANTPILOT_JWT_SECRET="production-grade-jwt-secret-material-32chars",
+        GRANTPILOT_SETTINGS_ENCRYPTION_KEY="production-grade-settings-key-32chars!!",
+    )
+    h = "d" * 64
+    doc = _doc(
+        scan_status=SCAN_AVAILABLE,
+        scan_result="clean",
+        scan_content_hash=h,
+        content_hash=h,
+        trust_revoked_at=datetime.now(timezone.utc),
+        trust_revoke_reason="content_mutated",
+    )
+    assert is_document_trusted(doc) is False
+    with pytest.raises(HTTPException) as ei:
+        require_document_available(doc, action="extract")
+    assert ei.value.status_code == 403
+    assert "revoked" in ei.value.detail.lower()
