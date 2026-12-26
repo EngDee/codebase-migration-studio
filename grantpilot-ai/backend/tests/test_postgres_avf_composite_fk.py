@@ -1,11 +1,11 @@
 """R2: application_version_facts composite FK + provenance CHECK (migration 0023+).
 
-Requires PostgreSQL with migrations through current head (20261225_0025).
+Requires PostgreSQL with migrations through current head (20261226_0027).
 Uses GRANTPILOT_RLS_DATABASE_URL (app role) for integrity assertions and
 GRANTPILOT_DATABASE_URL (superuser) for catalog/revision checks when available.
 
 The composite FK / CHECK constraints were introduced in 20261220_0023 and must
-still hold after later additive migrations (0024 scan_status, 0025 scan_content_hash).
+still hold after later additive migrations (0024–0027 scan status, jobs, RLS).
 """
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql")
 
-# Current alembic head after S1-03 quarantine migrations.
-EXPECTED_ALEMBIC_HEAD = "20261225_0025"
+# Current alembic head after S1-02 document-scan job migrations.
+EXPECTED_ALEMBIC_HEAD = "20261226_0027"
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0025)",
+    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0027)",
 )
 
 
@@ -145,7 +145,6 @@ async def test_constraints_exist_after_migration(super_engine):
     """Catalog-level shape checks (superuser; not RLS-sensitive)."""
     factory = _factory(super_engine)
     async with factory() as session:
-        # Unique on document_facts (id, document_id, organisation_id)
         cols = (
             await session.execute(
                 text(
@@ -167,7 +166,6 @@ async def test_constraints_exist_after_migration(super_engine):
         ).fetchall()
         assert [r[0] for r in cols] == ["id", "document_id", "organisation_id"]
 
-        # CHECK on AVF
         ck = (
             await session.execute(
                 text(
@@ -185,7 +183,6 @@ async def test_constraints_exist_after_migration(super_engine):
         ).scalar()
         assert ck
 
-        # Composite FK shape
         fk_local = (
             await session.execute(
                 text(
@@ -316,7 +313,6 @@ async def test_wrong_tenant_pairing_rejected(app_engine):
         ids_b = await _seed_org_graph(session, org_id=org_b, label="tenant-B")
         await session.commit()
 
-        # Valid org B version + org B document, but fact belongs to org A
         with pytest.raises((IntegrityError, DBAPIError)):
             await session.execute(
                 text(
@@ -450,8 +446,6 @@ async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine)
             f"expected alembic head {EXPECTED_ALEMBIC_HEAD}, got {rev!r}"
         )
 
-        # Seed a confirmed fact + version as superuser (bypasses RLS) to prove
-        # existing rows remain queryable after 0023+ constraints exist.
         org_id = str(uuid.uuid4())
         opp_id = str(uuid.uuid4())
         app_id = str(uuid.uuid4())
@@ -522,7 +516,6 @@ async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine)
         )
         await session.commit()
 
-        # Constraints still present at current head
         for name in (
             "uq_document_facts_id_doc_org",
             "ck_avf_fact_provenance_nullability",
@@ -536,7 +529,6 @@ async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine)
             ).scalar()
             assert found, f"missing constraint {name}"
 
-        # Wrong document pairing still rejected under app role
         app_factory = _factory(app_engine)
         async with app_factory() as app_session:
             await _set_org(app_session, org_id)
@@ -553,7 +545,7 @@ async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine)
                         "org": org_id,
                         "ver": version_id,
                         "fact": fact_id,
-                        "doc": str(uuid.uuid4()),  # non-matching document
+                        "doc": str(uuid.uuid4()),
                         "ch": "e" * 64,
                     },
                 )
