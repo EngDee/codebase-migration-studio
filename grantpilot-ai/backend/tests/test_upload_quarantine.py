@@ -10,7 +10,7 @@ import pytest_asyncio
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from app.config import reload_settings
+from app.config import get_settings, reload_settings
 from app.db import Base, engine, init_db
 from app.main import app
 from app.services.upload_scan import (
@@ -44,14 +44,15 @@ def _base_env(monkeypatch, **extra):
 def _env_scan_off(monkeypatch):
     _base_env(monkeypatch, GRANTPILOT_ENV="test", GRANTPILOT_UPLOAD_SCAN_ENABLED="false")
     yield
-    reload_settings()
+    # Cache clear only — monkeypatch still holds env during fixture teardown.
+    get_settings.cache_clear()
 
 
 @pytest.fixture
 def _env_scan_on(monkeypatch):
     _base_env(monkeypatch, GRANTPILOT_ENV="test", GRANTPILOT_UPLOAD_SCAN_ENABLED="true")
     yield
-    reload_settings()
+    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ def _env_production_scan_off(monkeypatch):
         GRANTPILOT_SETTINGS_ENCRYPTION_KEY="production-grade-settings-key-32chars!!",
     )
     yield
-    reload_settings()
+    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -80,7 +81,7 @@ def _env_production_scan_on(monkeypatch):
         GRANTPILOT_SETTINGS_ENCRYPTION_KEY="production-grade-settings-key-32chars!!",
     )
     yield
-    reload_settings()
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture(autouse=True)
