@@ -1,29 +1,39 @@
-"""Upload malware quarantine foundation (S1-03 / ADR-002 Decision 4).
+"""Document trust / malware quarantine (S1-02).
 
 Lifecycle:
 
-    pending_scan → available   (only after a genuine clean result)
+    pending_scan → available   (only after a genuine clean result bound to content_hash)
     pending_scan → quarantined (after a genuine dirty result)
+
+Authoritative policy
+--------------------
+A document is *trusted* only when:
+
+  1. scan_status == available
+  2. a non-empty scan_result is recorded (when scan enforcement is on)
+  3. scan_content_hash is set and equals the current content_hash (when enforced)
+
+This policy must be enforced in the *service layer* wherever document content
+is consumed, associated as evidence, or frozen into an application version.
+HTTP route guards alone are insufficient.
 
 Invariant
 ---------
-No production document may become extractable merely because malware
-scanning is disabled. "Scanner disabled" is not "scanner clean".
+No production document may become extractable, associable, freezable, or
+otherwise usable merely because malware scanning is disabled.
+"Scanner disabled" is not "scanner clean".
 
 When scanning is unavailable
 ----------------------------
-* Production: new uploads are stored as ``pending_scan``. Extraction and
-  ordinary download stay blocked until a genuine clean result is recorded
-  against the document's current ``content_hash``. Without a real scanner
-  integration those documents remain non-extractable.
-* Test / development with GRANTPILOT_UPLOAD_SCAN_ENABLED=false: uploads
-  may start as ``available`` so local E2E can run. That status is an
-  explicit non-production convenience and does **not** assert malware
-  cleanliness.
+* Production: new uploads are stored as pending_scan. All consumption stays
+  blocked until a genuine clean result is recorded against the document's
+  current content_hash.
+* Test / development with GRANTPILOT_UPLOAD_SCAN_ENABLED=false: uploads may
+  start as available so local E2E can run. That status is an explicit
+  non-production convenience and does **not** assert malware cleanliness.
 
-A clean result is bound to ``scan_content_hash``. If the stored bytes
-change (content_hash diverges), the prior result no longer authorises
-extract/download.
+A clean result is bound to scan_content_hash. If the stored bytes change
+(content_hash diverges), the prior result no longer authorises use.
 
 There is no production API that fabricates a clean result. Test-only
 injection is gated on GRANTPILOT_ENV=test.
@@ -31,6 +41,7 @@ injection is gated on GRANTPILOT_ENV=test.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Iterable
 
 from fastapi import HTTPException
 
@@ -42,6 +53,9 @@ SCAN_AVAILABLE = "available"
 SCAN_QUARANTINED = "quarantined"
 
 ALLOWED_STATUSES = frozenset({SCAN_PENDING, SCAN_AVAILABLE, SCAN_QUARANTINED})
+
+# Bumped when the trust decision algorithm changes (recorded on scan jobs).
+DOCUMENT_TRUST_POLICY_VERSION = "s1-02-v1"
 
 
 def upload_scan_enabled() -> bool:
@@ -69,17 +83,56 @@ def initial_scan_status() -> str:
     return SCAN_AVAILABLE
 
 
+def _normalized_status(doc: Document) -> str:
+    status = (getattr(doc, "scan_status", None) or "").lower()
+    if not status:
+        return SCAN_PENDING if is_production_env() else SCAN_AVAILABLE
+    return status
+
+
+def is_document_trusted(doc: Document) -> bool:
+    """Return True only when the document may be consumed under current policy."""
+    status = _normalized_status(doc)
+    if status == SCAN_QUARANTINED:
+        return False
+    if status == SCAN_PENDING:
+        return False
+    if status != SCAN_AVAILABLE:
+        return False
+
+    if is_production_env():
+        result = (getattr(doc, "scan_result", None) or "").strip()
+        if not result:
+            return False
+        scanned_hash = getattr(doc, "scan_content_hash", None)
+        current_hash = getattr(doc, "content_hash", None)
+        if not scanned_hash or not current_hash or scanned_hash != current_hash:
+            return False
+        return True
+
+    if upload_scan_enabled():
+        result = (getattr(doc, "scan_result", None) or "").strip()
+        if not result:
+            return False
+        scanned_hash = getattr(doc, "scan_content_hash", None)
+        current_hash = getattr(doc, "content_hash", None)
+        if not scanned_hash or not current_hash or scanned_hash != current_hash:
+            return False
+        return True
+
+    # Non-production, flag OFF: available without result is E2E convenience only
+    return True
+
+
 def require_document_available(doc: Document, *, action: str) -> None:
-    """Reject extract/download unless the document is authorised for use.
+    """Reject extract/download/associate/freeze unless the document is trusted.
 
     Production requires:
       - scan_status == available
       - a recorded scan_result
       - scan_content_hash matching the current content_hash
     """
-    status = (getattr(doc, "scan_status", None) or "").lower()
-    if not status:
-        status = SCAN_PENDING if is_production_env() else SCAN_AVAILABLE
+    status = _normalized_status(doc)
 
     if status == SCAN_QUARANTINED:
         raise HTTPException(
@@ -100,14 +153,17 @@ def require_document_available(doc: Document, *, action: str) -> None:
             detail=f"Document scan_status={status!r} blocks {action}",
         )
 
-    if is_production_env():
+    enforce_binding = is_production_env() or upload_scan_enabled()
+    if enforce_binding:
         result = (getattr(doc, "scan_result", None) or "").strip()
         if not result:
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"Production {action} requires a genuine clean scanner result; "
-                    "scanner-disabled does not authorise extraction"
+                    f"{action} requires a genuine clean scanner result; "
+                    "scanner-disabled does not authorise document use"
+                    if is_production_env()
+                    else f"{action} requires a bound clean scanner result"
                 ),
             )
         scanned_hash = getattr(doc, "scan_content_hash", None)
@@ -120,6 +176,16 @@ def require_document_available(doc: Document, *, action: str) -> None:
                     f"{action} is not permitted"
                 ),
             )
+
+
+def require_documents_trusted(
+    docs: Iterable[Document],
+    *,
+    action: str,
+) -> None:
+    """Apply require_document_available to every document in the collection."""
+    for doc in docs:
+        require_document_available(doc, action=action)
 
 
 def apply_scan_result(
@@ -146,7 +212,6 @@ def apply_scan_result(
     else:
         doc.scan_status = SCAN_QUARANTINED
         doc.scan_result = (result or "malware_detected")[:64]
-        # Bind hash when present so a later byte change cannot reuse this decision
         doc.scan_content_hash = content_hash
     doc.scanned_at = datetime.now(timezone.utc)
     return doc
