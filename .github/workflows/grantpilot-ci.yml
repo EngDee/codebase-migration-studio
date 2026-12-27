@@ -126,7 +126,7 @@ jobs:
           conn.close()
           print("roles ready")
           PY
-      - name: Populated migration rehearsal (0022 seed then upgrade head including 0025)
+      - name: Populated migration rehearsal (0022 seed then upgrade head through 0028)
         run: |
           set -euo pipefail
           alembic upgrade 20261220_0022
@@ -228,7 +228,7 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT version_num FROM alembic_version")
               rev = cur.fetchone()[0]
-              assert rev == "20261226_0027", rev
+              assert rev == "20261227_0028", rev
 
               for name in (
                   "uq_document_facts_id_doc_org",
@@ -250,6 +250,11 @@ jobs:
               rls = cur.fetchone()
               assert rls and rls[0] is True, "document_scan_jobs RLS not enabled"
 
+              cur.execute(
+                  "SELECT 1 FROM information_schema.tables WHERE table_name='source_evidence'"
+              )
+              assert cur.fetchone(), "missing source_evidence"
+
               for col in ("scan_status", "scan_result", "scanned_at", "scan_content_hash"):
                   cur.execute(
                       "SELECT 1 FROM information_schema.columns "
@@ -269,7 +274,7 @@ jobs:
                   (avf,),
               )
               assert cur.fetchone()[0] == "R-POP"
-              print("populated migration rehearsal OK: revision=20261226_0027 constraints+rows intact")
+              print("populated migration rehearsal OK: revision=20261227_0028 constraints+rows+source_evidence intact")
           conn.close()
           PY
       - name: Grant table privileges to app and worker roles
