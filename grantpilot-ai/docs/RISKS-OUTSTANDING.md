@@ -2,7 +2,7 @@
 
 Evidence levels used below: **implemented** · **unit-tested** · **integration-tested** · **PostgreSQL-tested** · **live-network-tested** · **staging-tested** · **production-proven**.
 
-Updated: Stage 1 documentation reconciliation (S1-04/S1-06). Status reflects actual code and test evidence, not intended design alone.
+Updated: Stage 1 **S1-02** (live ClamAV) + **S1-03** (quarantine) acceptance on SHA `b0241c6f` (CI #742/#743). Status reflects actual code and test evidence, not intended design alone.
 
 | ID | Risk | Severity | Status | Evidence |
 |----|------|----------|--------|----------|
@@ -13,13 +13,13 @@ Updated: Stage 1 documentation reconciliation (S1-04/S1-06). Status reflects act
 | R5 | CI: `ModuleNotFoundError: app` | High | Mitigated — `pythonpath` / `PYTHONPATH` | CI |
 | R6 | CI frontend: missing package-lock for npm cache | High | Mitigated | CI |
 | R7 | Historical root `.env` may have been exposed | Critical | **OPEN — Owner action** — rotate credentials; deleting `.env` is not rotation | checklist only |
-| R8 | PostgreSQL/RLS coverage incomplete | High | Partial — CI postgres-rls; email_outbox RLS + worker policy; fact/freeze races | PostgreSQL-tested in CI |
+| R8 | PostgreSQL/RLS coverage incomplete | High | Partial — CI postgres-rls; email_outbox RLS + worker policy; fact/freeze races; document_scan_jobs RLS | PostgreSQL-tested in CI |
 | R9 | Billing has no subscription entitlements yet | High | Open — dry-run only | unit |
 | R10 | Live discovery not production-proven | Medium | Partial — allowlisted adapters + fixtures | fixture; live **NOT VERIFIED** |
 | R11 | AI proposal path is deterministic, not LLM-backed | Medium | Accepted residual / intentional default | unit |
-| R12 | Document malware scanning not integrated | Medium | **OPEN** — no vendor scanner | — |
+| R12 | Document malware scanning not integrated | Medium | **Mitigated (S1-02/S1-03)** — live ClamAV adapter + quarantine lifecycle + content-hash binding; CI `clamav-eicar` proves EICAR INFECTED + clean CLEAN on same SHA as full matrix. Production ops (daemon HA, signature update monitoring) still required before production-proven. | unit + integration + live CI |
 | R13 | In-process rate limits not multi-replica safe | Low | **OPEN** | implemented in-process only |
-| R14 | Document download authentication | Medium | **PARTIAL** — browser path uses session cookie + server auth, not localStorage Bearer; cross-org denial covered by tenant tests; dedicated download regression remains a verification target | unit/tenant |
+| R14 | Document download authentication | Medium | **PARTIAL** — browser path uses session cookie + server auth, not localStorage Bearer; cross-org denial covered by tenant tests; quarantine blocks download | unit/tenant |
 | R15 | Agent endpoints could bypass opportunity gate | High | Mitigated — gate on agents eligibility/proposal | unit/integration |
 | R16 | Funder email stranded after commit | High | Mitigated — Celery dispatch after commit + recover_outbox beat | unit/integration |
 | R17 | Outbox ID alone could send email | High | Mitigated — worker verifies token/org/app/digest | unit |
@@ -36,6 +36,7 @@ Updated: Stage 1 documentation reconciliation (S1-04/S1-06). Status reflects act
 3. **Live funding intelligence**: Fixtures ≠ production-proven live system.
 4. **Worker RLS**: App role is tenant-scoped. Optional `grantpilot_worker` role gets a narrow outbox policy (still no superuser / no BYPASSRLS). Application authorization remains mandatory.
 5. **Browser auth**: Opaque HttpOnly sessions + CSRF. Historical JWT localStorage design is **not** current.
+6. **Malware scanning**: CI live-daemon proof is not a production HA / signature-freshness ops proof. Production must run clamd with monitored CVD updates; `GRANTPILOT_UPLOAD_SCAN_ENABLED` and scanner backend must be configured deliberately.
 
 ## Owner actions required
 
@@ -46,3 +47,4 @@ Updated: Stage 1 documentation reconciliation (S1-04/S1-06). Status reflects act
 5. Keep live SMTP and automated portal submission **disabled**.
 6. Create `grantpilot_worker` role in Postgres before relying on worker policy grants.
 7. Perform and record a backup restore drill before production.
+8. For production document scanning: deploy clamd LocalSocket, set `GRANTPILOT_SCANNER_BACKEND=clamav`, `GRANTPILOT_CLAMAV_SOCKET`, enable upload scan enforcement, and alert on signature age / daemon health.

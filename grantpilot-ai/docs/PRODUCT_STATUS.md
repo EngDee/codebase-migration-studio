@@ -1,7 +1,7 @@
 # GrantPilot AI — Product capability inventory
 
 Branch: `feature/grantpilot-ai-portal`  
-Baseline reference (docs reconciliation): Stage 1 S1-04/S1-06  
+Baseline reference: Stage 1 **S1-02** (live ClamAV) + **S1-03** (upload quarantine) accepted on SHA `b0241c6fd254d747413aafdfea74a8eb1c7630ef` (CI runs #742/#743).  
 This document tracks what is **working**, **partial**, and **not done** against the Definition of Done.
 
 ## Working (evidence-backed)
@@ -13,7 +13,9 @@ This document tracks what is **working**, **partial**, and **not done** against 
 | Document upload/download | Local or S3-backed storage; tenant isolation; download uses authenticated session (not Bearer localStorage) |
 | Document fact extraction (text) | text/plain, pypdf, python-docx; pending → confirm/reject |
 | Document facts UI | Upload, extract, confidence, excerpt, confirm/reject |
-| Worker DB role + RLS | `grantpilot_app` / `grantpilot_worker`; CI Postgres tests |
+| **Upload quarantine (S1-03)** | `pending_scan` → `available` \| `quarantined`; production always starts pending; extract/download/associate/freeze require bound clean result; `scan_content_hash` binds identity; test-only `test-apply-scan` under `GRANTPILOT_ENV=test` |
+| **Malware scanning (S1-02)** | Live ClamAV via LocalSocket `zINSTREAM`; VERSION freshness gate; durable `document_scan_jobs`; fail-closed unavailable adapter; CI `clamav-eicar` job proves EICAR INFECTED + clean CLEAN |
+| Worker DB role + RLS | `grantpilot_app` / `grantpilot_worker`; CI Postgres tests including scan-job grants |
 | Email outbox | Approve → outbox → dry-run/SMTP; recovery; no portal automation |
 | Application state machine | discovered → eligibility → draft → pending_approval → approved → submitted |
 | Eligibility (deterministic) | Rule-based assessor with explicit gaps |
@@ -33,21 +35,21 @@ This document tracks what is **working**, **partial**, and **not done** against 
 | OCR | Feature-flagged; not implemented as a provider |
 | Matching | Deterministic scoring; limited criteria |
 | Billing | Dry-run stubs; no entitlements |
-| Browser E2E | Playwright CI green; full discovery→verify journey still uses or is replacing the `/dev/seed-e2e-opportunity` shortcut |
+| Browser E2E | Playwright CI green; full discovery→verify journey without seed |
 | Extraction version history | Re-extract replaces pending; confirmed/rejected retained |
-| Malware scanning | Not integrated; quarantine foundation may land fail-closed without a vendor |
+| Production scanner ops | ClamAV CI-proven; production deploy still needs socket/DB age config + monitoring |
 
 ## Not done (blockers for full commercial DoD)
 
 1. OCR provider with founder confirmation UX for scans  
 2. Live LLM evaluation (cost, citations, non-fabrication under load)  
-3. Full browser journey proof including discovery fixture verification without seed shortcut  
-4. Scheduled opportunity recheck  
-5. Expanded African connectors validated live  
-6. Plans/entitlements before real charges  
-7. Full admin operational dashboard  
-8. Operational credential rotation evidence (owner action)  
-9. Backup restore drill evidence  
+3. Scheduled opportunity recheck  
+4. Expanded African connectors validated live  
+5. Plans/entitlements before real charges  
+6. Full admin operational dashboard  
+7. Operational credential rotation evidence (owner action)  
+8. Backup restore drill evidence  
+9. Immutable source-evidence versioning (ADR-002 Decision 3) beyond current opportunity verification  
 
 ## Safety constraints (must remain)
 
@@ -58,3 +60,4 @@ This document tracks what is **working**, **partial**, and **not done** against 
 - Opportunities are never "verified" solely because a page fetch succeeded.  
 - Heuristic quality checker is **not** proof of zero fabrication.  
 - Browser auth is **not** JWT-in-localStorage; historical JWT design docs are superseded.  
+- **"Scanner disabled" is not "clean"** in production (S1-03 invariant).  
