@@ -394,24 +394,50 @@ jobs:
           if ! grep -q '^LocalSocketMode ' /etc/clamav/clamd.conf; then
             echo 'LocalSocketMode 666' | sudo tee -a /etc/clamav/clamd.conf >/dev/null
           fi
-          # ClamAV 1.5.5: do NOT set EnableCommands (unknown option → parse error).
 
           sudo freshclam --stdout || sudo freshclam --stdout || true
           ls -la /var/lib/clamav || true
           clamscan --version || true
 
-          sudo -u clamav clamd --config-file=/etc/clamav/clamd.conf
-          for i in $(seq 1 120); do
+          # Start in background; loading main.cvd can take 30–90s.
+          sudo -u clamav clamd --config-file=/etc/clamav/clamd.conf &
+          CLAMD_PID=$!
+          for i in $(seq 1 90); do
             if [ -S /var/run/clamav/clamd.ctl ]; then
-              if clamdscan --ping 2>/dev/null; then
+              # ClamAV 1.5.5: clamdscan --ping requires an argument; use socket PING.
+              if python3 -c "
+          import socket, sys
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          s.settimeout(2)
+          s.connect('/var/run/clamav/clamd.ctl')
+          s.sendall(b'nPING\n')
+          data = s.recv(64)
+          s.close()
+          sys.exit(0 if b'PONG' in data else 1)
+          "; then
                 echo "clamd ready on LocalSocket (attempt $i)"
                 break
               fi
             fi
+            if ! kill -0 "$CLAMD_PID" 2>/dev/null; then
+              echo "clamd process exited early"
+              wait "$CLAMD_PID" || true
+              exit 1
+            fi
             sleep 2
           done
           test -S /var/run/clamav/clamd.ctl
-          clamdscan --ping
+          python3 -c "
+          import socket, sys
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          s.settimeout(5)
+          s.connect('/var/run/clamav/clamd.ctl')
+          s.sendall(b'nPING\n')
+          data = s.recv(64)
+          s.close()
+          print('PING reply:', data)
+          sys.exit(0 if b'PONG' in data else 1)
+          "
 
           python3 - <<'PY'
           import socket
