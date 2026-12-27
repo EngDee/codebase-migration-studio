@@ -1,13 +1,14 @@
 """Grant Hunter: allowlist, parsers, fixture upsert — no network."""
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db import Base, SessionLocal, engine, init_db
 from app.discovery.allowlist import is_url_allowed, load_allowlist
 from app.discovery.hunter import run_grant_hunter, stable_opportunity_id
 from app.discovery.parser import parse_opportunity_document
 from app.models import FundingOpportunity
+from app.models_source_evidence import SourceEvidence
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -68,6 +69,47 @@ async def test_hunter_upserts_from_fixtures():
         result2 = await run_grant_hunter(db, use_fixtures=True)
         assert result2["created"] == 0
         assert result2["updated"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_hunter_records_pending_source_evidence():
+    """S1-05: fixture discovery appends pending SourceEvidence; never verified."""
+    async with SessionLocal() as db:
+        result = await run_grant_hunter(db, use_fixtures=True)
+        assert result["status"] == "ok"
+        assert result["created"] >= 2
+
+        opps = list((await db.execute(select(FundingOpportunity))).scalars().all())
+        assert len(opps) >= 2
+
+        evidence_count = await db.scalar(select(func.count()).select_from(SourceEvidence))
+        assert evidence_count is not None and evidence_count >= len(opps)
+
+        for opp in opps:
+            ev_rows = list(
+                (
+                    await db.execute(
+                        select(SourceEvidence)
+                        .where(SourceEvidence.opportunity_id == opp.id)
+                        .order_by(SourceEvidence.version_number.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(ev_rows) >= 1
+            head = ev_rows[-1]
+            assert head.verification_decision == "pending"
+            assert head.verified_by is None
+            assert head.source_url
+            assert head.content_hash
+            assert opp.verification_status in ("sample", "unverified")
+
+        # Identical rescan must not invent extra pending rows per opportunity.
+        before = evidence_count
+        await run_grant_hunter(db, use_fixtures=True)
+        after = await db.scalar(select(func.count()).select_from(SourceEvidence))
+        assert after == before
 
 
 def test_stable_ids_are_deterministic():

@@ -1,7 +1,7 @@
 # GrantPilot AI — Product capability inventory
 
 Branch: `feature/grantpilot-ai-portal`  
-Baseline reference: Stage 1 **S1-02** (live ClamAV) + **S1-03** (upload quarantine) accepted on SHA `b0241c6fd254d747413aafdfea74a8eb1c7630ef` (CI runs #742/#743).  
+Baseline reference: Stage 1 **S1-04** Phase B accepted on SHA `3010033b` (CI #762); **S1-05** wires discovery retrieval → pending SourceEvidence.  
 This document tracks what is **working**, **partial**, and **not done** against the Definition of Done.
 
 ## Working (evidence-backed)
@@ -15,6 +15,7 @@ This document tracks what is **working**, **partial**, and **not done** against 
 | Document facts UI | Upload, extract, confidence, excerpt, confirm/reject |
 | **Upload quarantine (S1-03)** | `pending_scan` → `available` \| `quarantined`; production always starts pending; extract/download/associate/freeze require bound clean result; `scan_content_hash` binds identity; test-only `test-apply-scan` under `GRANTPILOT_ENV=test` |
 | **Malware scanning (S1-02)** | Live ClamAV via LocalSocket `zINSTREAM`; VERSION freshness gate; durable `document_scan_jobs`; fail-closed unavailable adapter; CI `clamav-eicar` job proves EICAR INFECTED + clean CLEAN |
+| **Immutable source evidence (S1-04/S1-05)** | Append-only `source_evidence` (version_number + supersedes_id); DB trigger + privilege revoke; verification API appends decision versions; **discovery/fixture retrieval records pending evidence** without marking verified; identical rescan is idempotent on content hash |
 | Worker DB role + RLS | `grantpilot_app` / `grantpilot_worker`; CI Postgres tests including scan-job grants |
 | Email outbox | Approve → outbox → dry-run/SMTP; recovery; no portal automation |
 | Application state machine | discovered → eligibility → draft → pending_approval → approved → submitted |
@@ -38,6 +39,7 @@ This document tracks what is **working**, **partial**, and **not done** against 
 | Browser E2E | Playwright CI green; full discovery→verify journey without seed |
 | Extraction version history | Re-extract replaces pending; confirmed/rejected retained |
 | Production scanner ops | ClamAV CI-proven; production deploy still needs socket/DB age config + monitoring |
+| OpportunityVersion entity | Not yet a separate immutable opportunity snapshot table |
 
 ## Not done (blockers for full commercial DoD)
 
@@ -49,7 +51,6 @@ This document tracks what is **working**, **partial**, and **not done** against 
 6. Full admin operational dashboard  
 7. Operational credential rotation evidence (owner action)  
 8. Backup restore drill evidence  
-9. Immutable source-evidence versioning (ADR-002 Decision 3) beyond current opportunity verification  
 
 ## Safety constraints (must remain)
 

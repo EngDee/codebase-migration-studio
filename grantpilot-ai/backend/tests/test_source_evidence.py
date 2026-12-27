@@ -1,9 +1,9 @@
-"""S1-04: immutable source evidence — append-only versions, no silent rewrite."""
+"""S1-04/S1-05: immutable source evidence — append-only versions, no silent rewrite."""
 from __future__ import annotations
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from app.db import Base, SessionLocal, engine, init_db
 from app.models import FundingOpportunity
@@ -13,6 +13,7 @@ from app.services.source_evidence import (
     latest_evidence,
     list_evidence_history,
     record_retrieval,
+    record_retrieval_if_changed,
     record_verification_decision,
 )
 
@@ -127,6 +128,41 @@ async def test_http_retrieval_alone_is_not_verified():
 
 
 @pytest.mark.asyncio
+async def test_record_retrieval_if_changed_is_idempotent_on_same_hash():
+    async with SessionLocal() as db:
+        opp = await _opp(db)
+        first, created1 = await record_retrieval_if_changed(
+            db,
+            opportunity_id=opp.id,
+            source_url=opp.source_url,
+            captured_representation="same body",
+        )
+        second, created2 = await record_retrieval_if_changed(
+            db,
+            opportunity_id=opp.id,
+            source_url=opp.source_url,
+            captured_representation="same body",
+        )
+        assert created1 is True
+        assert created2 is False
+        assert first.id == second.id
+        assert first.version_number == 1
+
+        third, created3 = await record_retrieval_if_changed(
+            db,
+            opportunity_id=opp.id,
+            source_url=opp.source_url,
+            captured_representation="changed body",
+        )
+        assert created3 is True
+        assert third.version_number == 2
+        assert third.supersedes_id == first.id
+        await db.refresh(first)
+        assert first.captured_representation == "same body"
+        await db.commit()
+
+
+@pytest.mark.asyncio
 async def test_service_never_updates_content_fields_in_place():
     """Guard: application code path must not UPDATE source_evidence content."""
     async with SessionLocal() as db:
@@ -147,13 +183,10 @@ async def test_service_never_updates_content_fields_in_place():
         )
         await db.commit()
 
-        # Evidence: raw SQL can still mutate (DB-level immutability trigger is Phase B).
-        # Document that the *service* only inserts; Phase B adds trigger/revoke like versions.
+        # SQLite unit DB has no Phase B trigger; service still only appends.
         async with SessionLocal() as db2:
             loaded = await db2.get(SourceEvidence, original_id)
             assert loaded is not None
-            # This asserts the table is currently mutable at SQL level — Phase B will flip this.
-            # For Phase A we assert the service only appends:
             r2 = await record_retrieval(
                 db2,
                 opportunity_id=opp.id,

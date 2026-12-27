@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.discovery.parser import parse_opportunity_document
 from app.discovery.registry import ensure_seed_sources, list_enabled_sources, upsert_parsed_opportunity
 from app.models import FundingSource
+from app.services.source_evidence import record_retrieval_if_changed
 
 
 async def ingest_fixture_document(
@@ -56,6 +57,23 @@ async def ingest_fixture_document(
             "verification": "not_performed",
         },
     )
+
+    # S1-05: record retrieval as pending source evidence (not verification).
+    url = (opp.source_url or source_url or "").strip()
+    if url:
+        capture = html if len(html) <= 64_000 else html[:64_000] + "\n/* truncated */"
+        await record_retrieval_if_changed(
+            db,
+            opportunity_id=opp.id,
+            source_url=url,
+            captured_representation=capture,
+            evidence_spans=[
+                {"quote": q, "role": "evidence"}
+                for q in list(item.evidence_quotes or [])[:8]
+                if isinstance(q, str) and q.strip()
+            ]
+            or None,
+        )
 
     if source:
         source.last_successful_scan_at = datetime.now(timezone.utc)

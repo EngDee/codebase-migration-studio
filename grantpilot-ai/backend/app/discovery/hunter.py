@@ -20,6 +20,7 @@ from app.discovery.registry import (
 )
 from app.discovery.schemas import ExtractedOpportunity
 from app.models import FundingSource, ScanRun
+from app.services.source_evidence import record_retrieval_if_changed
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -42,6 +43,20 @@ def stable_opportunity_id(source_url: str, title: str) -> str:
 
 def live_discovery_enabled() -> bool:
     return os.getenv("GRANTPILOT_DISCOVERY_LIVE", "false").lower() in ("1", "true", "yes")
+
+
+def _retrieval_capture(item: ExtractedOpportunity) -> str:
+    """Stable capture body for content hashing (quotes + summary + title)."""
+    quotes = list(item.evidence_quotes or [])[:12]
+    payload = {
+        "title": item.title,
+        "funder": item.funder,
+        "summary": item.summary,
+        "record_type": getattr(item, "record_type", None) or "other",
+        "evidence_quotes": quotes,
+        "source_url": item.source_url,
+    }
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False)
 
 
 async def upsert_opportunity(
@@ -82,6 +97,23 @@ async def upsert_opportunity(
         opp.verification_status = "sample"
     elif opp.verification_status not in ("verified", "sample", "rejected"):
         opp.verification_status = "unverified"
+
+    # S1-05: retrieval evidence is pending — never implies verified.
+    url = (item.source_url or opp.source_url or "").strip()
+    if url:
+        spans = [
+            {"quote": q, "role": "evidence"}
+            for q in list(item.evidence_quotes or [])[:8]
+            if isinstance(q, str) and q.strip()
+        ]
+        await record_retrieval_if_changed(
+            db,
+            opportunity_id=opp.id,
+            source_url=url,
+            captured_representation=_retrieval_capture(item),
+            evidence_spans=spans or None,
+        )
+
     return "created" if created else "updated"
 
 
@@ -292,5 +324,5 @@ async def run_grant_hunter(
         "region": region or "all",
         "detail": detail[:20],
         "hunter_prompt_chars": len(HUNTER_SYSTEM_PROMPT),
-        "note": "New rows are unverified until a platform admin approves them",
+        "note": "New rows are unverified until a platform admin approves them; retrieval evidence is pending only",
     }

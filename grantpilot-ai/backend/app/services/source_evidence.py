@@ -1,10 +1,12 @@
-"""S1-04 immutable source evidence service.
+"""S1-04/S1-05 immutable source evidence service.
 
 Invariant: never UPDATE an existing SourceEvidence row's content fields.
 New retrieval or verification always inserts a new version and may mark the
 prior head as superseded via a *new* row's supersedes_id (and optionally a
 status flip only through a dedicated supersede path that still preserves
 the old decision payload).
+
+S1-05: discovery retrieval records pending evidence; HTTP 200 is not verification.
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models_source_evidence import SourceEvidence
 
-EXTRACTOR_VERSION = "s1-04-v1"
+EXTRACTOR_VERSION = "s1-05-v1"
 MAX_CAPTURE_CHARS = 64_000
 
 
@@ -100,6 +102,55 @@ async def record_retrieval(
     db.add(row)
     await db.flush()
     return row
+
+
+async def record_retrieval_if_changed(
+    db: AsyncSession,
+    *,
+    opportunity_id: str,
+    source_url: str,
+    captured_representation: str | None = None,
+    evidence_spans: list[dict[str, Any]] | None = None,
+    content_hash: str | None = None,
+    retrieved_at: datetime | None = None,
+    extractor_version: str = EXTRACTOR_VERSION,
+) -> tuple[SourceEvidence, bool]:
+    """Append retrieval only when URL or content hash differs from the head.
+
+    Returns (row, created). Idempotent rescans with the same capture do not
+    invent extra pending versions; changed content always appends.
+    Never mutates a prior row.
+    """
+    url = (source_url or "").strip()
+    if not url:
+        raise ValueError("source_url is required for source evidence")
+
+    capture = _truncate_capture(captured_representation)
+    hash_val = content_hash
+    if hash_val is None and capture is not None:
+        hash_val = content_hash_of(capture)
+
+    prior = await latest_evidence(db, opportunity_id)
+    if (
+        prior is not None
+        and prior.source_url == url
+        and prior.content_hash is not None
+        and hash_val is not None
+        and prior.content_hash == hash_val
+    ):
+        return prior, False
+
+    row = await record_retrieval(
+        db,
+        opportunity_id=opportunity_id,
+        source_url=url,
+        captured_representation=capture,
+        evidence_spans=evidence_spans,
+        content_hash=hash_val,
+        retrieved_at=retrieved_at,
+        extractor_version=extractor_version,
+    )
+    return row, True
 
 
 async def record_verification_decision(
