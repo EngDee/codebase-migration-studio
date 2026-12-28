@@ -115,8 +115,7 @@ async def _seed(db):
             document_id=doc.id,
             filename=doc.filename,
             content_hash=ch,
-            storage_key=sk,
-            size_bytes=len(data),
+            role="evidence",
         )
     )
     tok = ApprovalToken(
