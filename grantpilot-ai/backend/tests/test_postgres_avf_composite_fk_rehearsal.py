@@ -1,4 +1,4 @@
-"""AVF post-upgrade rehearsal (EXPECTED head 20261227_0029)."""
+"""AVF post-upgrade rehearsal (EXPECTED head 20261228_0030)."""
 from __future__ import annotations
 
 import os
@@ -13,11 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql") and SUPER_URL.startswith("postgresql")
-EXPECTED_ALEMBIC_HEAD = "20261227_0029"
+EXPECTED_ALEMBIC_HEAD = "20261228_0030"
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires PostgreSQL super + app URLs with migrations through 0029",
+    reason="Requires PostgreSQL super + app URLs with migrations through 0030",
 )
 
 
