@@ -5,7 +5,7 @@ Programme status: **A1 PENDING**. PR [#4](https://github.com/EngDee/codebase-mig
 | Checkpoint | Status | Baseline | Result | Decision |
 |---|---|---|---|---|
 | CP-00 Repository truth | PASS_PENDING_REVIEW | `aece969d` | this commit | Hold before CP-01 |
-| CP-01 Permanent source restoration | BLOCKED | remote HEAD after CP-00 | not published | Do not proceed |
+| CP-01 Permanent source restoration | PASS_PENDING_REVIEW | `3a126022` | `67467aa` | Hold before CP-02 |
 | CP-02 Migration consistency | NOT_STARTED | | | Hold |
 | CP-03 Trust and security | NOT_STARTED | | | Hold |
 | CP-04 Durable scanning | NOT_STARTED | | | Hold |
@@ -43,3 +43,19 @@ Recorded 2026-12-28 from GitHub API, not from an unpushed local tree.
 CP-01 gate: canonical readable `models.py` must exist on the remote feature branch before migration, trust, worker, or later checkpoints are accepted.
 
 Accepted historical CI cited in the PR body is for `25ced3f9`, not for current HEAD. It is not current-HEAD evidence.
+
+
+## CP-01 evidence
+
+- Baseline remote HEAD: `3a1260221c4113a2cd1ec024d320449d6514f0b1`
+- Result remote HEAD: `67467aac3ce1097e526e7d1a094f45a12bd6e98d`
+- Parent: `3a126022` (ancestor check passed before push)
+- Publication: normal `git push` to `origin/feature/grantpilot-ai-portal` (not force)
+- Source: recovered `/workspace/artifacts/models_restore.py`
+- Remote re-fetch SHA-256: `f6a3f11ff4cb27b2d668803bc109736777e70c58557c6a8415f56876b64746f7`
+- Remote size: 29497 bytes
+- AST classes: 21. `py_compile` passed. No zlib, urllib, or exec.
+- Removed from this commit: `mz0.py`, `mz0a.py`, `mz0b.py`, `mz1.py`, `mz2.py`, `mz3.py`, `models_identity.py`. Re-fetch returned HTTP 404 for each.
+- Import: `from app import models` succeeded with SQLAlchemy, Pydantic, and aiosqlite. 22 metadata tables. All 21 classes plus `PostSubmissionIncident` exported. This is a local import check, not CI.
+- CI: not executed for `67467aa`.
+- Decision: PASS_PENDING_REVIEW. Do not start CP-02 until this review holds. A1 remains PENDING.
