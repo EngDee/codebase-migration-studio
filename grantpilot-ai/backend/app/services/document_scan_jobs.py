@@ -1,12 +1,14 @@
-"""Durable document malware scan jobs (S1-02 Phase C).
+"""Durable document malware scan jobs (S1-02 / A1 lease fencing).
 
-Mirrors the email outbox pattern: pending → processing → completed/failed,
-with stale-processing reclaim for worker crash recovery.
+pending/failed → processing (atomic claim + attempt + lease) → completed/failed.
+Stale workers without the current lease_token cannot bind document trust.
 """
 from __future__ import annotations
 
 import hashlib
 import os
+import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -15,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import storage as storage_service
 from app.models import Document
-from app.models_document_scan import DocumentScanJob
+from app.models_document_scan import DocumentScanAttempt, DocumentScanJob
 from app.services.scanner import ScanOutcome, get_scanner
 from app.services.upload_scan import (
     DOCUMENT_TRUST_POLICY_VERSION,
@@ -29,10 +31,20 @@ JOB_PENDING = "pending"
 JOB_PROCESSING = "processing"
 JOB_COMPLETED = "completed"
 JOB_FAILED = "failed"
+JOB_DEAD = "dead"
+
+ATTEMPT_CLAIMED = "claimed"
+ATTEMPT_COMPLETED = "completed"
+ATTEMPT_FAILED = "failed"
+ATTEMPT_SUPERSEDED = "superseded"
 
 MAX_ATTEMPTS = int(os.getenv("GRANTPILOT_SCAN_MAX_ATTEMPTS", "5"))
 STALE_PROCESSING_SECONDS = int(os.getenv("GRANTPILOT_SCAN_STALE_SECONDS", "300"))
 RECOVERY_BATCH = int(os.getenv("GRANTPILOT_SCAN_RECOVERY_BATCH", "50"))
+
+
+def _new_lease() -> str:
+    return secrets.token_hex(16)
 
 
 async def enqueue_document_scan(
@@ -41,21 +53,31 @@ async def enqueue_document_scan(
     document: Document,
     organisation_id: str,
 ) -> DocumentScanJob:
-    """Create a scan job bound to document id + content_hash (idempotent)."""
+    """Create a scan job bound to document id + content_hash + policy (idempotent)."""
     content_hash = document.content_hash or ""
     if not content_hash:
         raise ValueError("Cannot enqueue scan without content_hash")
 
+    policy = DOCUMENT_TRUST_POLICY_VERSION
     existing = (
         await db.execute(
             select(DocumentScanJob).where(
                 DocumentScanJob.document_id == document.id,
                 DocumentScanJob.content_hash == content_hash,
-                DocumentScanJob.status.in_([JOB_PENDING, JOB_PROCESSING, JOB_COMPLETED]),
+                DocumentScanJob.policy_version == policy,
+                DocumentScanJob.status.in_(
+                    [JOB_PENDING, JOB_PROCESSING, JOB_COMPLETED, JOB_FAILED]
+                ),
             )
         )
     ).scalar_one_or_none()
     if existing:
+        # Re-open terminal failed jobs for retry while under max attempts.
+        if existing.status == JOB_FAILED and (existing.attempts or 0) < MAX_ATTEMPTS:
+            existing.status = JOB_PENDING
+            existing.lease_token = None
+            existing.last_error = None
+            await db.flush()
         return existing
 
     job = DocumentScanJob(
@@ -64,7 +86,7 @@ async def enqueue_document_scan(
         content_hash=content_hash,
         status=JOB_PENDING,
         attempts=0,
-        policy_version=DOCUMENT_TRUST_POLICY_VERSION,
+        policy_version=policy,
     )
     db.add(job)
     if is_production_env() or upload_scan_enabled():
@@ -74,37 +96,173 @@ async def enqueue_document_scan(
 
 
 async def claim_scan_job(db: AsyncSession, job_id: str) -> DocumentScanJob | None:
+    """Atomically reserve one attempt and issue a unique lease_token.
+
+    Enforces MAX_ATTEMPTS inside the UPDATE. Returns None if not claimable.
+    """
     now = datetime.now(timezone.utc)
+    lease = _new_lease()
     upd = await db.execute(
         update(DocumentScanJob)
         .where(
             DocumentScanJob.id == job_id,
             DocumentScanJob.status.in_([JOB_PENDING, JOB_FAILED]),
+            DocumentScanJob.attempts < MAX_ATTEMPTS,
         )
-        .values(status=JOB_PROCESSING, updated_at=now, leased_at=now)
+        .values(
+            status=JOB_PROCESSING,
+            attempts=DocumentScanJob.attempts + 1,
+            lease_token=lease,
+            leased_at=now,
+            updated_at=now,
+            last_error=None,
+        )
     )
     if upd.rowcount != 1:
+        # Mark dead when attempts exhausted and still pending/failed.
+        dead = await db.execute(
+            update(DocumentScanJob)
+            .where(
+                DocumentScanJob.id == job_id,
+                DocumentScanJob.status.in_([JOB_PENDING, JOB_FAILED]),
+                DocumentScanJob.attempts >= MAX_ATTEMPTS,
+            )
+            .values(
+                status=JOB_DEAD,
+                last_error="max_attempts_exhausted",
+                lease_token=None,
+                updated_at=now,
+            )
+        )
+        if dead.rowcount:
+            await db.flush()
         return None
+
     await db.flush()
-    return await db.get(DocumentScanJob, job_id)
+    job = await db.get(DocumentScanJob, job_id)
+    if job is None:
+        return None
+
+    attempt = DocumentScanAttempt(
+        id=str(uuid.uuid4()),
+        organisation_id=job.organisation_id,
+        job_id=job.id,
+        attempt_number=job.attempts,
+        status=ATTEMPT_CLAIMED,
+        worker_lease=job.lease_token,
+        leased_at=now,
+    )
+    db.add(attempt)
+    await db.flush()
+    return job
+
+
+async def _complete_with_lease(
+    db: AsyncSession,
+    job: DocumentScanJob,
+    *,
+    expected_lease: str,
+    final_status: str,
+    attempt_status: str,
+    outcome: str | None = None,
+    detail: str | None = None,
+    scanner_id: str | None = None,
+    scanner_version: str | None = None,
+    signature_version: str | None = None,
+    scanned_at: datetime | None = None,
+    last_error: str | None = None,
+) -> bool:
+    """Apply terminal job state only if lease_token still matches (fencing)."""
+    now = datetime.now(timezone.utc)
+    values: dict[str, Any] = {
+        "status": final_status,
+        "updated_at": now,
+        "lease_token": None,
+    }
+    if outcome is not None:
+        values["outcome"] = outcome
+    if detail is not None:
+        values["detail"] = detail[:2000] if detail else detail
+    if scanner_id is not None:
+        values["scanner_id"] = scanner_id
+    if scanner_version is not None:
+        values["scanner_version"] = scanner_version
+    if signature_version is not None:
+        values["signature_version"] = signature_version
+    if scanned_at is not None:
+        values["scanned_at"] = scanned_at
+    if last_error is not None:
+        values["last_error"] = last_error[:2000] if last_error else last_error
+
+    upd = await db.execute(
+        update(DocumentScanJob)
+        .where(
+            DocumentScanJob.id == job.id,
+            DocumentScanJob.status == JOB_PROCESSING,
+            DocumentScanJob.lease_token == expected_lease,
+        )
+        .values(**values)
+    )
+    if upd.rowcount != 1:
+        return False
+
+    attempt = (
+        await db.execute(
+            select(DocumentScanAttempt).where(
+                DocumentScanAttempt.job_id == job.id,
+                DocumentScanAttempt.attempt_number == job.attempts,
+                DocumentScanAttempt.worker_lease == expected_lease,
+            )
+        )
+    ).scalar_one_or_none()
+    if attempt is not None:
+        attempt.status = attempt_status
+        attempt.outcome = outcome
+        attempt.detail = (detail or "")[:2000] if detail else detail
+        attempt.scanner_id = scanner_id
+        attempt.scanner_version = scanner_version
+        attempt.signature_version = signature_version
+
+    await db.flush()
+    await db.refresh(job)
+    return True
 
 
 async def reclaim_stale_scan_jobs(db: AsyncSession) -> int:
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=STALE_PROCESSING_SECONDS)
-    upd = await db.execute(
-        update(DocumentScanJob)
-        .where(
-            DocumentScanJob.status == JOB_PROCESSING,
-            DocumentScanJob.leased_at < cutoff,
+    now = datetime.now(timezone.utc)
+    # Load stale rows so we can mark their attempt generations superseded.
+    rows = (
+        await db.execute(
+            select(DocumentScanJob).where(
+                DocumentScanJob.status == JOB_PROCESSING,
+                DocumentScanJob.leased_at < cutoff,
+            )
         )
-        .values(
-            status=JOB_FAILED,
-            last_error="stale_processing_reclaimed",
-            updated_at=datetime.now(timezone.utc),
-        )
-    )
+    ).scalars().all()
+    n = 0
+    for job in rows:
+        lease = job.lease_token
+        job.status = JOB_FAILED
+        job.last_error = "stale_processing_reclaimed"
+        job.lease_token = None
+        job.updated_at = now
+        if lease:
+            att = (
+                await db.execute(
+                    select(DocumentScanAttempt).where(
+                        DocumentScanAttempt.job_id == job.id,
+                        DocumentScanAttempt.worker_lease == lease,
+                        DocumentScanAttempt.status == ATTEMPT_CLAIMED,
+                    )
+                )
+            ).scalar_one_or_none()
+            if att is not None:
+                att.status = ATTEMPT_SUPERSEDED
+                att.detail = "stale_processing_reclaimed"
+        n += 1
     await db.flush()
-    return int(upd.rowcount or 0)
+    return n
 
 
 async def list_scan_candidates(
@@ -127,7 +285,7 @@ async def process_scan_job(
     expected_organisation_id: str | None = None,
     scanner=None,
 ) -> dict[str, Any]:
-    """Claim, read storage bytes, scan, bind verdict to document."""
+    """Claim, read storage bytes, scan, bind verdict only with valid lease."""
     if expected_organisation_id:
         from app.db import set_tenant_guc
 
@@ -138,15 +296,28 @@ async def process_scan_job(
         current = await db.get(DocumentScanJob, job_id)
         if current and current.status == JOB_COMPLETED:
             return {"status": "already_completed", "job_id": job_id}
+        if current and current.status == JOB_DEAD:
+            return {"status": JOB_DEAD, "job_id": job_id, "detail": "max_attempts_exhausted"}
         return {"status": "not_claimable", "job_id": job_id}
 
+    lease = job.lease_token or ""
+    attempt_number = job.attempts
+
     if expected_organisation_id and job.organisation_id != expected_organisation_id:
-        job.status = JOB_FAILED
-        job.last_error = "organisation_context_mismatch"
-        job.attempts = (job.attempts or 0) + 1
-        job.updated_at = datetime.now(timezone.utc)
-        await db.flush()
-        return {"status": JOB_FAILED, "detail": "organisation_context_mismatch"}
+        ok = await _complete_with_lease(
+            db,
+            job,
+            expected_lease=lease,
+            final_status=JOB_FAILED,
+            attempt_status=ATTEMPT_FAILED,
+            last_error="organisation_context_mismatch",
+            detail="organisation_context_mismatch",
+        )
+        return {
+            "status": JOB_FAILED if ok else "lease_lost",
+            "detail": "organisation_context_mismatch",
+            "job_id": job_id,
+        }
 
     from app.db import set_tenant_guc
 
@@ -154,72 +325,168 @@ async def process_scan_job(
 
     doc = await db.get(Document, job.document_id)
     if not doc or doc.organisation_id != job.organisation_id:
-        job.status = JOB_FAILED
-        job.last_error = "document_not_found"
-        job.attempts = (job.attempts or 0) + 1
-        job.updated_at = datetime.now(timezone.utc)
-        await db.flush()
-        return {"status": JOB_FAILED, "detail": "document_not_found"}
+        ok = await _complete_with_lease(
+            db,
+            job,
+            expected_lease=lease,
+            final_status=JOB_FAILED,
+            attempt_status=ATTEMPT_FAILED,
+            last_error="document_not_found",
+            detail="document_not_found",
+        )
+        return {
+            "status": JOB_FAILED if ok else "lease_lost",
+            "detail": "document_not_found",
+            "job_id": job_id,
+        }
 
     if (doc.content_hash or "") != job.content_hash:
-        job.status = JOB_FAILED
-        job.last_error = "content_hash_mismatch_stale_job"
-        job.attempts = (job.attempts or 0) + 1
-        job.updated_at = datetime.now(timezone.utc)
-        await db.flush()
-        return {"status": JOB_FAILED, "detail": "content_hash_mismatch_stale_job"}
+        ok = await _complete_with_lease(
+            db,
+            job,
+            expected_lease=lease,
+            final_status=JOB_FAILED,
+            attempt_status=ATTEMPT_FAILED,
+            last_error="content_hash_mismatch_stale_job",
+            detail="content_hash_mismatch_stale_job",
+        )
+        return {
+            "status": JOB_FAILED if ok else "lease_lost",
+            "detail": "content_hash_mismatch_stale_job",
+            "job_id": job_id,
+        }
 
     try:
         data = storage_service.get_backend().get_bytes(job.organisation_id, doc.storage_key)
     except Exception as exc:  # noqa: BLE001
-        job.attempts = (job.attempts or 0) + 1
-        job.last_error = f"storage_read:{exc}"[:2000]
-        job.status = JOB_FAILED
-        job.updated_at = datetime.now(timezone.utc)
-        await db.flush()
-        return {"status": JOB_FAILED, "detail": str(exc)}
+        ok = await _complete_with_lease(
+            db,
+            job,
+            expected_lease=lease,
+            final_status=JOB_FAILED,
+            attempt_status=ATTEMPT_FAILED,
+            last_error=f"storage_read:{exc}",
+            detail=str(exc),
+        )
+        return {
+            "status": JOB_FAILED if ok else "lease_lost",
+            "detail": str(exc),
+            "job_id": job_id,
+        }
 
     actual_hash = hashlib.sha256(data).hexdigest()
     if actual_hash != job.content_hash:
-        job.status = JOB_FAILED
-        job.last_error = "storage_hash_mismatch"
-        job.attempts = (job.attempts or 0) + 1
-        job.updated_at = datetime.now(timezone.utc)
-        await db.flush()
-        return {"status": JOB_FAILED, "detail": "storage_hash_mismatch"}
+        ok = await _complete_with_lease(
+            db,
+            job,
+            expected_lease=lease,
+            final_status=JOB_FAILED,
+            attempt_status=ATTEMPT_FAILED,
+            last_error="storage_hash_mismatch",
+            detail="storage_hash_mismatch",
+        )
+        return {
+            "status": JOB_FAILED if ok else "lease_lost",
+            "detail": "storage_hash_mismatch",
+            "job_id": job_id,
+        }
+
+    # Re-check lease before applying trust (stale worker must not win).
+    await db.refresh(job)
+    if job.status != JOB_PROCESSING or job.lease_token != lease:
+        return {
+            "status": "lease_lost",
+            "job_id": job_id,
+            "attempt": attempt_number,
+            "detail": "lease_superseded_before_scan",
+        }
 
     engine = scanner or get_scanner()
     verdict = engine.scan_bytes(data, content_hash=job.content_hash)
 
-    job.attempts = (job.attempts or 0) + 1
-    job.scanner_id = verdict.scanner_id
-    job.scanner_version = verdict.scanner_version
-    job.signature_version = verdict.signature_version
-    job.outcome = verdict.outcome.value
-    job.detail = (verdict.detail or "")[:2000]
-    job.scanned_at = verdict.scanned_at
-    job.policy_version = verdict.policy_version
-    job.updated_at = datetime.now(timezone.utc)
-
     if verdict.outcome == ScanOutcome.CLEAN:
+        # Bind document only inside the same lease-fenced transition.
+        ok = await _complete_with_lease(
+            db,
+            job,
+            expected_lease=lease,
+            final_status=JOB_COMPLETED,
+            attempt_status=ATTEMPT_COMPLETED,
+            outcome=verdict.outcome.value,
+            detail=verdict.detail,
+            scanner_id=verdict.scanner_id,
+            scanner_version=verdict.scanner_version,
+            signature_version=verdict.signature_version,
+            scanned_at=verdict.scanned_at,
+        )
+        if not ok:
+            return {"status": "lease_lost", "job_id": job_id, "detail": "lease_lost_on_complete"}
         apply_scan_result(doc, clean=True, result=f"{verdict.scanner_id}:clean")
-        job.status = JOB_COMPLETED
-    elif verdict.outcome == ScanOutcome.INFECTED:
-        apply_scan_result(doc, clean=False, result=(verdict.detail or "infected")[:64])
-        job.status = JOB_COMPLETED
-    else:
-        doc.scan_status = SCAN_PENDING
-        job.status = JOB_FAILED
-        job.last_error = f"fail_closed:{verdict.outcome.value}:{verdict.detail or ''}"[:2000]
+        await db.flush()
+        return {
+            "status": JOB_COMPLETED,
+            "job_id": job.id,
+            "outcome": verdict.outcome.value,
+            "document_id": doc.id,
+            "scan_status": doc.scan_status,
+            "scanner_id": verdict.scanner_id,
+            "attempt": attempt_number,
+            "lease": lease,
+        }
 
+    if verdict.outcome == ScanOutcome.INFECTED:
+        ok = await _complete_with_lease(
+            db,
+            job,
+            expected_lease=lease,
+            final_status=JOB_COMPLETED,
+            attempt_status=ATTEMPT_COMPLETED,
+            outcome=verdict.outcome.value,
+            detail=verdict.detail,
+            scanner_id=verdict.scanner_id,
+            scanner_version=verdict.scanner_version,
+            signature_version=verdict.signature_version,
+            scanned_at=verdict.scanned_at,
+        )
+        if not ok:
+            return {"status": "lease_lost", "job_id": job_id, "detail": "lease_lost_on_complete"}
+        apply_scan_result(doc, clean=False, result=(verdict.detail or "infected")[:64])
+        await db.flush()
+        return {
+            "status": JOB_COMPLETED,
+            "job_id": job.id,
+            "outcome": verdict.outcome.value,
+            "document_id": doc.id,
+            "scan_status": doc.scan_status,
+            "scanner_id": verdict.scanner_id,
+            "attempt": attempt_number,
+        }
+
+    # Fail-closed: unavailable / error / stale signatures → failed, doc stays pending.
+    doc.scan_status = SCAN_PENDING
+    ok = await _complete_with_lease(
+        db,
+        job,
+        expected_lease=lease,
+        final_status=JOB_FAILED,
+        attempt_status=ATTEMPT_FAILED,
+        outcome=verdict.outcome.value,
+        detail=verdict.detail,
+        scanner_id=verdict.scanner_id,
+        scanner_version=verdict.scanner_version,
+        signature_version=verdict.signature_version,
+        scanned_at=verdict.scanned_at,
+        last_error=f"fail_closed:{verdict.outcome.value}:{verdict.detail or ''}",
+    )
     await db.flush()
     return {
-        "status": job.status,
+        "status": JOB_FAILED if ok else "lease_lost",
         "job_id": job.id,
         "outcome": verdict.outcome.value,
         "document_id": doc.id,
         "scan_status": doc.scan_status,
         "scanner_id": verdict.scanner_id,
+        "attempt": attempt_number,
     }
 
 
