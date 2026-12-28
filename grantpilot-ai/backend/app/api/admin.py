@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.billing.health import payment_methods_health
 from app.config import get_settings
 from app.deps import CurrentContext, DbSession, write_audit
-from app.models import ScanRun, User
+from app.models import Document, ScanRun, User
 from app.services.outbox import outbox_operational_stats
 from app.services.settings_store import (
     SETTING_CATALOG,
@@ -18,6 +18,7 @@ from app.services.settings_store import (
     list_settings_public,
     upsert_setting,
 )
+from app.services.trust_revocation import revoke_document_trust
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
@@ -55,6 +56,11 @@ class SettingsBulkIn(BaseModel):
 
 class AllowlistIn(BaseModel):
     sources: list[dict] = Field(default_factory=list)
+
+
+class RevokeTrustIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=255)
+    organisation_id: str = Field(min_length=1, max_length=36)
 
 
 @router.get("/payment-methods/health")
@@ -121,6 +127,59 @@ async def put_allowlist(body: AllowlistIn, ctx: CurrentContext, db: DbSession):
     await write_audit(db, "admin.allowlist.update", None, ctx["user_id"], str(len(body.sources)))
     await db.commit()
     return {"status": "ok", "sources": body.sources}
+
+
+@router.post("/documents/{document_id}/revoke-trust")
+async def admin_revoke_document_trust(
+    document_id: str,
+    body: RevokeTrustIn,
+    ctx: CurrentContext,
+    db: DbSession,
+):
+    """Platform-admin only: revoke document trust and invalidate approvals."""
+    await require_platform_admin(ctx, db)
+    reason = (body.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="reason is required")
+
+    # Lock document row for concurrent revoke / consume races.
+    result = await db.execute(
+        select(Document)
+        .where(
+            Document.id == document_id,
+            Document.organisation_id == body.organisation_id,
+        )
+        .with_for_update()
+    )
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    try:
+        summary = await revoke_document_trust(
+            db,
+            document=doc,
+            reason=reason,
+            actor_user_id=ctx["user_id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    await write_audit(
+        db,
+        "admin.document.trust_revoke",
+        body.organisation_id,
+        ctx["user_id"],
+        (
+            f"{document_id}:first={summary.get('first_revocation')}"
+            f":tokens={summary.get('approval_tokens_revoked')}"
+            f":drafts={len(summary.get('applications_returned_to_draft') or [])}"
+            f":post_submit={len(summary.get('post_submission_incidents') or [])}"
+            f":reason={summary.get('reason')}"
+        ),
+    )
+    await db.commit()
+    return summary
 
 
 @router.get("/ops/status")

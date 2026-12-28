@@ -50,7 +50,7 @@ async def prepare_db():
         await conn.run_sync(Base.metadata.drop_all)
 
 
-async def _seed(db):
+async def _seed(db, *, app_status="pending_approval", token_status="pending"):
     org = Organisation(id=str(uuid.uuid4()), name="Trust Org")
     db.add(org)
     await db.flush()
@@ -86,7 +86,7 @@ async def _seed(db):
         id=str(uuid.uuid4()),
         organisation_id=org.id,
         opportunity_id=opp.id,
-        status="pending_approval",
+        status=app_status,
     )
     db.add(app)
     await db.flush()
@@ -123,7 +123,7 @@ async def _seed(db):
         application_id=app.id,
         organisation_id=org.id,
         action="external_submit",
-        status="pending",
+        status=token_status,
         application_version_id=ver.id,
         package_hash=ver.package_hash,
         expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
@@ -146,6 +146,7 @@ async def test_revoke_returns_pending_approval_to_draft_and_revokes_token():
             db, document=doc, reason="signature_stale", actor_user_id="admin-1"
         )
         await db.commit()
+        assert summary["first_revocation"] is True
         assert summary["approval_tokens_revoked"] == 1
         assert app_id in summary["applications_returned_to_draft"]
 
@@ -166,24 +167,78 @@ async def test_revoke_returns_pending_approval_to_draft_and_revokes_token():
 
 
 @pytest.mark.asyncio
-async def test_revoke_does_not_touch_submitted_application():
+async def test_revoke_idempotent_preserves_first_reason_and_timestamp():
     async with SessionLocal() as db:
-        org, doc, app, tok, ver = await _seed(db)
-        app.status = "submitted"
-        tok.status = "consumed"
+        _, doc, app, tok, _ = await _seed(db)
+        await db.commit()
+        doc_id = doc.id
+
+    async with SessionLocal() as db:
+        doc = await db.get(Document, doc_id)
+        s1 = await revoke_document_trust(db, document=doc, reason="first-reason")
+        await db.commit()
+        first_at = s1["trust_revoked_at"]
+
+    async with SessionLocal() as db:
+        doc = await db.get(Document, doc_id)
+        s2 = await revoke_document_trust(db, document=doc, reason="second-reason")
+        await db.commit()
+        assert s2["first_revocation"] is False
+        assert s2["reason"] == "first-reason"
+        assert s2["trust_revoked_at"] == first_at
+        doc2 = await db.get(Document, doc_id)
+        assert doc2.trust_revoke_reason == "first-reason"
+
+
+@pytest.mark.asyncio
+async def test_revoke_submitted_keeps_status_revokes_pending_token():
+    async with SessionLocal() as db:
+        _, doc, app, tok, _ = await _seed(
+            db, app_status="submitted", token_status="pending"
+        )
         await db.commit()
         doc_id, app_id, tok_id = doc.id, app.id, tok.id
 
     async with SessionLocal() as db:
         doc = await db.get(Document, doc_id)
-        summary = await revoke_document_trust(
-            db, document=doc, reason="post_submit_finding"
-        )
+        summary = await revoke_document_trust(db, document=doc, reason="post_submit")
         await db.commit()
         assert summary["applications_returned_to_draft"] == []
+        assert app_id in summary["post_submission_incidents"]
+        assert summary["approval_tokens_revoked"] == 1
+
+        app2 = await db.get(Application, app_id)
+        assert app2.status == "submitted"
+        tok2 = await db.get(ApprovalToken, tok_id)
+        assert tok2.status == "revoked"
+
+
+@pytest.mark.asyncio
+async def test_revoke_does_not_touch_consumed_token():
+    async with SessionLocal() as db:
+        _, doc, app, tok, _ = await _seed(
+            db, app_status="submitted", token_status="consumed"
+        )
+        await db.commit()
+        doc_id, app_id, tok_id = doc.id, app.id, tok.id
+
+    async with SessionLocal() as db:
+        doc = await db.get(Document, doc_id)
+        summary = await revoke_document_trust(db, document=doc, reason="post_submit_finding")
+        await db.commit()
         assert summary["approval_tokens_revoked"] == 0
+        assert app_id in summary["post_submission_incidents"]
 
         app2 = await db.get(Application, app_id)
         assert app2.status == "submitted"
         tok2 = await db.get(ApprovalToken, tok_id)
         assert tok2.status == "consumed"
+
+
+@pytest.mark.asyncio
+async def test_empty_reason_rejected():
+    async with SessionLocal() as db:
+        _, doc, _, _, _ = await _seed(db)
+        await db.commit()
+        with pytest.raises(ValueError):
+            await revoke_document_trust(db, document=doc, reason="   ")
