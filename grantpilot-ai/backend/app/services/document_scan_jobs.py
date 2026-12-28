@@ -19,6 +19,7 @@ from app import storage as storage_service
 from app.models import Document
 from app.models_document_scan import DocumentScanAttempt, DocumentScanJob
 from app.services.scanner import ScanOutcome, get_scanner
+from app.services.scanner.resource_limits import guarded_scan_bytes
 from app.services.upload_scan import (
     DOCUMENT_TRUST_POLICY_VERSION,
     SCAN_PENDING,
@@ -231,7 +232,6 @@ async def _complete_with_lease(
 async def reclaim_stale_scan_jobs(db: AsyncSession) -> int:
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=STALE_PROCESSING_SECONDS)
     now = datetime.now(timezone.utc)
-    # Load stale rows so we can mark their attempt generations superseded.
     rows = (
         await db.execute(
             select(DocumentScanJob).where(
@@ -402,10 +402,12 @@ async def process_scan_job(
         }
 
     engine = scanner or get_scanner()
-    verdict = engine.scan_bytes(data, content_hash=job.content_hash)
+    # Resource limits never map to clean.
+    verdict = guarded_scan_bytes(
+        data, content_hash=job.content_hash, scanner=engine
+    )
 
     if verdict.outcome == ScanOutcome.CLEAN:
-        # Bind document only inside the same lease-fenced transition.
         ok = await _complete_with_lease(
             db,
             job,
@@ -462,7 +464,7 @@ async def process_scan_job(
             "attempt": attempt_number,
         }
 
-    # Fail-closed: unavailable / error / stale signatures → failed, doc stays pending.
+    # Fail-closed: unavailable / error / timeout / resource limit → failed, doc stays pending.
     doc.scan_status = SCAN_PENDING
     ok = await _complete_with_lease(
         db,
