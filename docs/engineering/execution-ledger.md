@@ -1,0 +1,45 @@
+# GrantPilot execution ledger
+
+Programme status: **A1 PENDING**. PR [#4](https://github.com/EngDee/codebase-migration-studio/pull/4) remains draft and unmerged. No production deploy.
+
+| Checkpoint | Status | Baseline | Result | Decision |
+|---|---|---|---|---|
+| CP-00 Repository truth | PASS_PENDING_REVIEW | `aece969d` | this commit | Hold before CP-01 |
+| CP-01 Permanent source restoration | BLOCKED | remote HEAD after CP-00 | not published | Do not proceed |
+| CP-02 Migration consistency | NOT_STARTED | | | Hold |
+| CP-03 Trust and security | NOT_STARTED | | | Hold |
+| CP-04 Durable scanning | NOT_STARTED | | | Hold |
+| CP-05 Resource enforcement | NOT_STARTED | | | Hold |
+| CP-06 Discovery | NOT_STARTED | | | Hold |
+| CP-07 Matching | NOT_STARTED | | | Hold |
+| CP-08 Evidence | NOT_STARTED | | | Hold |
+| CP-09 Proposal and budget | NOT_STARTED | | | Hold |
+| CP-10 Lifecycle | NOT_STARTED | | | Hold |
+| CP-11 Award management | NOT_STARTED | | | Hold |
+| CP-12 Adaptive intelligence | NOT_STARTED | | | Hold |
+| CP-13 Billing | NOT_STARTED | | | Hold |
+| CP-14 Observability | NOT_STARTED | | | Hold |
+| CP-15 Performance | NOT_STARTED | | | Hold |
+| CP-16 End-to-end acceptance | NOT_STARTED | | | Hold |
+
+## CP-00 evidence
+
+Recorded 2026-12-28 from GitHub API, not from an unpushed local tree.
+
+- Remote branch: `feature/grantpilot-ai-portal`
+- Remote HEAD at inspection: `aece969df5bfc133baa12d050d0d6230e9b591cc`
+- Parent: `111b1f6f004dc85e98a88faa16d6189178ec62c1`
+- PR #4: open, draft, unmerged. Head SHA matched `aece969d`. Base `main` at `333410c07ba4448dc9f254daf4d3c411dcdaebe5`. `mergeable_state=unstable`.
+- No merge to `main`. No production deployment recorded by this checkpoint.
+- `grantpilot-ai/backend/app/models.py` on remote is 622 bytes and is the zlib offline loader, not expanded static source.
+- Compressed modules still on remote: `mz0.py`, `mz0a.py`, `mz0b.py`, `mz1.py`, `mz2.py`, `mz3.py`. Partial module `models_identity.py` also remains.
+- Migration file `20261228_0031_trust_resolution_incidents.py` is on the branch (commit `5afe266c`). Rehearsal test expects `20261228_0031` (commit `aece969d`). Workflow and composite FK assertions were not confirmed updated on this remote HEAD.
+- Abandoned local commit `1d7a9bd` is not an ancestor of remote HEAD and must not be pushed.
+- Local candidate `4847033` was parented on `aece969d` in a previous workspace. That object is not on the remote and is not present in the current sandbox. It is not remote truth.
+- Git HTTPS and SSH push from the implementation sandbox failed earlier (`could not read Username`, `Permission denied (publickey)`). GitHub Contents API can publish small files. It has not published the 29 KB expanded `models.py`.
+
+## Stop-the-line
+
+CP-01 gate: canonical readable `models.py` must exist on the remote feature branch before migration, trust, worker, or later checkpoints are accepted.
+
+Accepted historical CI cited in the PR body is for `25ced3f9`, not for current HEAD. It is not current-HEAD evidence.
