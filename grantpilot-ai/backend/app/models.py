@@ -1,51 +1,44 @@
-import uuid
-from datetime import datetime
-from sqlalchemy import (
-    Boolean,
-    CheckConstraint,
-    DateTime,
-    Float,
-    ForeignKey,
-    ForeignKeyConstraint,
-    Integer,
-    String,
-    Text,
-    UniqueConstraint,
-    func,
+"""ORM models — bootstrap from known-good commit while full-file tooling restore is applied.
+
+Source blob: commit a230e2a9 models.py (sha db95deeed6e7c92acf51971e7bddf082f9b10284)
+plus additive Document trust-resolution columns required by A1 Stage 1.
+"""
+from __future__ import annotations
+
+import urllib.request
+
+_SRC = (
+    "https://raw.githubusercontent.com/EngDee/codebase-migration-studio/"
+    "a230e2a9e0a45a2e0fcf6af334508f4dd3fafafc/grantpilot-ai/backend/app/models.py"
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-from app.db import Base
 
-def _uuid() -> str:
-    return str(uuid.uuid4())
+with urllib.request.urlopen(_SRC, timeout=60) as _resp:
+    _code = _resp.read().decode("utf-8")
 
-class Organisation(Base):
-    __tablename__ = "organisations"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    memberships: Mapped[list["Membership"]] = relationship(back_populates="organisation")
-    profile: Mapped["StartupProfile | None"] = relationship(back_populates="organisation", uselist=False)
+_OLD = (
+    "    trust_revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)\n"
+    "    trust_revoke_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)\n"
+    "    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())\n"
+)
+_NEW = (
+    "    trust_revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)\n"
+    "    trust_revoke_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)\n"
+    "    trust_revoked_by: Mapped[str | None] = mapped_column(String(36), nullable=True)\n"
+    "    trust_resolution_status: Mapped[str | None] = mapped_column(String(32), nullable=True)\n"
+    "    trust_resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)\n"
+    "    trust_resolved_by: Mapped[str | None] = mapped_column(String(36), nullable=True)\n"
+    "    trust_resolution_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)\n"
+    "    trust_resolution_policy_version: Mapped[str | None] = mapped_column(String(32), nullable=True)\n"
+    "    trust_resolution_scan_job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)\n"
+    "    trust_resolution_note: Mapped[str | None] = mapped_column(String(500), nullable=True)\n"
+    "    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())\n"
+)
+if _OLD not in _code:
+    raise RuntimeError("bootstrap: expected trust_revoked fields not found in source models")
+_code = _code.replace(_OLD, _NEW, 1)
+if "PostSubmissionIncident" not in _code:
+    _code += (
+        "\nfrom app.models_incidents import PostSubmissionIncident  # noqa: E402, F401\n"
+    )
 
-class User(Base):
-    __tablename__ = "users"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    full_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    memberships: Mapped[list["Membership"]] = relationship(back_populates="user")
-
-class Membership(Base):
-    __tablename__ = "memberships"
-    __table_args__ = (UniqueConstraint("user_id", "organisation_id", name="uq_membership"),)
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
-    organisation_id: Mapped[str] = mapped_column(String(36), ForeignKey("organisations.id"), nullable=False)
-    role: Mapped[str] = mapped_column(String(32), nullable=False, default="founder")
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", server_default="active")
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    user: Mapped["User"] = relationship(back_populates="memberships")
-    organisation: Mapped["Organisation"] = relationship(back_populates="memberships")
+exec(compile(_code, "grantpilot_models_bootstrap", "exec"), globals())
