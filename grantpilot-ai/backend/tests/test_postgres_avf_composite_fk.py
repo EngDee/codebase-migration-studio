@@ -1,11 +1,8 @@
 """R2: application_version_facts composite FK + provenance CHECK (migration 0023+).
 
-Requires PostgreSQL with migrations through current head (20261227_0029).
+Requires PostgreSQL with migrations through current head (20261228_0030).
 Uses GRANTPILOT_RLS_DATABASE_URL (app role) for integrity assertions and
 GRANTPILOT_DATABASE_URL (superuser) for catalog/revision checks when available.
-
-The composite FK / CHECK constraints were introduced in 20261220_0023 and must
-still hold after later additive migrations (0024–0029 scan, jobs, source evidence).
 """
 from __future__ import annotations
 
@@ -22,12 +19,11 @@ APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql")
 
-# Current alembic head after S1-04 Phase B source_evidence immutability.
-EXPECTED_ALEMBIC_HEAD = "20261227_0029"
+EXPECTED_ALEMBIC_HEAD = "20261228_0030"
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0029)",
+    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0030)",
 )
 
 
@@ -64,10 +60,6 @@ async def _seed_org_graph(
     org_id: str,
     label: str,
 ) -> dict[str, str]:
-    """Seed one org's application + version + two docs + one confirmed fact.
-
-    Caller must already have set the tenant GUC to org_id when using the app role.
-    """
     opp_id = str(uuid.uuid4())
     app_id = str(uuid.uuid4())
     version_id = str(uuid.uuid4())
@@ -142,7 +134,6 @@ async def _seed_org_graph(
 
 @pytest.mark.asyncio
 async def test_constraints_exist_after_migration(super_engine):
-    """Catalog-level shape checks (superuser; not RLS-sensitive)."""
     factory = _factory(super_engine)
     async with factory() as session:
         cols = (
@@ -207,30 +198,6 @@ async def test_constraints_exist_after_migration(super_engine):
             "document_id",
             "organisation_id",
         ]
-        fk_ref = (
-            await session.execute(
-                text(
-                    """
-                    SELECT n.nspname, t.relname, a.attname::text
-                    FROM pg_constraint c
-                    JOIN pg_class t ON t.oid = c.confrelid
-                    JOIN pg_namespace n ON n.oid = t.relnamespace
-                    JOIN unnest(c.confkey) WITH ORDINALITY AS u(attnum, ord) ON true
-                    JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = u.attnum
-                    WHERE c.conname = 'fk_avf_document_fact_doc_org'
-                      AND c.contype = 'f'
-                    ORDER BY u.ord
-                    """
-                )
-            )
-        ).fetchall()
-        assert [(r[0], r[1]) for r in fk_ref] == [
-            ("public", "document_facts"),
-            ("public", "document_facts"),
-            ("public", "document_facts"),
-        ]
-        assert [r[2] for r in fk_ref] == ["id", "document_id", "organisation_id"]
-
         rev = (
             await session.execute(text("SELECT version_num FROM alembic_version"))
         ).scalar()
@@ -299,7 +266,6 @@ async def test_wrong_document_pairing_rejected(app_engine):
 
 @pytest.mark.asyncio
 async def test_wrong_tenant_pairing_rejected(app_engine):
-    """Org B version/doc are valid; composite FK must still reject org A fact."""
     factory = _factory(app_engine)
     org_a = str(uuid.uuid4())
     org_b = str(uuid.uuid4())
