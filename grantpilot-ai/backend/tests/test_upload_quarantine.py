@@ -35,6 +35,9 @@ def _base_env(monkeypatch, **extra):
         "GRANTPILOT_CORS_ORIGINS",
         "http://localhost:5173,http://127.0.0.1:5173",
     )
+    # Default: no live scanner. Quarantine tests assert pending/blocked behaviour;
+    # a live ClamAV backend (clamav-eicar job) would eager-dispatch and mark clean.
+    monkeypatch.setenv("GRANTPILOT_SCANNER_BACKEND", "unavailable")
     for k, v in extra.items():
         monkeypatch.setenv(k, v)
     reload_settings()
@@ -44,7 +47,6 @@ def _base_env(monkeypatch, **extra):
 def _env_scan_off(monkeypatch):
     _base_env(monkeypatch, GRANTPILOT_ENV="test", GRANTPILOT_UPLOAD_SCAN_ENABLED="false")
     yield
-    # Cache clear only — monkeypatch still holds env during fixture teardown.
     get_settings.cache_clear()
 
 
