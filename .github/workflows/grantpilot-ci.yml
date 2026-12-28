@@ -128,7 +128,7 @@ jobs:
           conn.close()
           print("roles ready")
           PY
-      - name: Populated migration rehearsal (0022 seed then upgrade head through 0029)
+      - name: Populated migration rehearsal (0022 seed then upgrade head through 0030)
         run: |
           set -euo pipefail
           alembic upgrade 20261220_0022
@@ -230,7 +230,7 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT version_num FROM alembic_version")
               rev = cur.fetchone()[0]
-              assert rev == "20261227_0029", rev
+              assert rev == "20261228_0030", rev
 
               for name in (
                   "uq_document_facts_id_doc_org",
@@ -246,6 +246,11 @@ jobs:
                   "SELECT 1 FROM information_schema.tables WHERE table_name='document_scan_jobs'"
               )
               assert cur.fetchone(), "missing document_scan_jobs"
+              cur.execute(
+                  "SELECT 1 FROM information_schema.columns "
+                  "WHERE table_name='document_scan_jobs' AND column_name='lease_token'"
+              )
+              assert cur.fetchone(), "missing document_scan_jobs.lease_token"
               cur.execute(
                   "SELECT relrowsecurity FROM pg_class WHERE relname='document_scan_jobs'"
               )
@@ -283,7 +288,7 @@ jobs:
                   (avf,),
               )
               assert cur.fetchone()[0] == "R-POP"
-              print("populated migration rehearsal OK: revision=20261227_0029 + source_evidence immutable")
+              print("populated migration rehearsal OK: revision=20261228_0030 + lease_token")
           conn.close()
           PY
       - name: Grant table privileges to app and worker roles
@@ -307,7 +312,6 @@ jobs:
                   cur.execute(f"GRANT SELECT, INSERT ON {t} TO grantpilot_app")
                   cur.execute(f"REVOKE ALL ON TABLE {t} FROM grantpilot_worker")
                   cur.execute(f"GRANT SELECT ON {t} TO grantpilot_worker")
-              # S1-04 Phase B: source_evidence append-only for runtime roles
               cur.execute("REVOKE UPDATE, DELETE, TRUNCATE ON source_evidence FROM grantpilot_app")
               cur.execute("GRANT SELECT, INSERT ON source_evidence TO grantpilot_app")
               cur.execute("REVOKE ALL ON TABLE source_evidence FROM grantpilot_worker")
@@ -458,7 +462,7 @@ jobs:
           tests/test_clamav_protocol.py
           tests/test_s1_02_document_trust.py
           tests/test_document_scan_jobs.py
-          -v
+          tests/test_upload_quarantine.py
 
   browser-e2e:
     runs-on: ubuntu-latest
@@ -475,14 +479,8 @@ jobs:
       GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
       GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
       GRANTPILOT_DATABASE_URL: "sqlite+aiosqlite:///./e2e.db"
-      GRANTPILOT_DISCOVERY_INLINE: "true"
-      GRANTPILOT_E2E_SEED: "true"
-      GRANTPILOT_UPLOAD_SCAN_ENABLED: "false"
-      GRANTPILOT_PLATFORM_ADMIN_EMAILS: "e2e-admin@example.com"
       GRANTPILOT_CORS_ORIGINS: "http://127.0.0.1:5173,http://localhost:5173"
-      PYTHONPATH: backend
-      VITE_GRANTPILOT_API_URL: "http://127.0.0.1:8001"
-      PLAYWRIGHT_BASE_URL: "http://127.0.0.1:5173"
+      PYTHONPATH: "backend"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -499,31 +497,33 @@ jobs:
       - name: Start API
         working-directory: grantpilot-ai/backend
         run: |
-          nohup uvicorn app.main:app --host 127.0.0.1 --port 8001 > /tmp/grantpilot-api.log 2>&1 &
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/gp-api.log 2>&1 &
           for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:8001/health && break
+            if curl -sf http://127.0.0.1:8000/health >/dev/null; then exit 0; fi
             sleep 1
           done
-          curl -sf http://127.0.0.1:8001/health
+          cat /tmp/gp-api.log || true
+          exit 1
       - name: Install frontend + Playwright
         run: |
           npm install
           npx playwright install --with-deps chromium
       - name: Run Playwright founder journey + browser security
-        run: npm run test:e2e
+        run: npx playwright test
+        env:
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:5173
+          VITE_API_BASE: http://127.0.0.1:8000
       - name: Upload API log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: grantpilot-api-log
-          path: /tmp/grantpilot-api.log
+          name: gp-api-log
+          path: /tmp/gp-api.log
           if-no-files-found: ignore
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
-          path: |
-            grantpilot-ai/playwright-report
-            grantpilot-ai/test-results
+          path: grantpilot-ai/playwright-report
           if-no-files-found: ignore
