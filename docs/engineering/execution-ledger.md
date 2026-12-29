@@ -5,7 +5,7 @@ Programme status: **A1 PENDING**. PR [#4](https://github.com/EngDee/codebase-mig
 | Checkpoint | Status | Baseline | Result | Decision |
 |---|---|---|---|---|
 | CP-00 Repository truth | PASS_PENDING_REVIEW | `aece969d` | this commit | Hold before CP-01 |
-| CP-01 Permanent source restoration | PASS_PENDING_REVIEW | `3a126022` | `67467aa` | Hold before CP-02 |
+| CP-01 Permanent source restoration | FAILED | `3a126022` | `67467aa` source, verified at `60fb39d` | Hold. Do not start CP-02 |
 | CP-02 Migration consistency | NOT_STARTED | | | Hold |
 | CP-03 Trust and security | NOT_STARTED | | | Hold |
 | CP-04 Durable scanning | NOT_STARTED | | | Hold |
@@ -59,3 +59,31 @@ Accepted historical CI cited in the PR body is for `25ced3f9`, not for current H
 - Import: `from app import models` succeeded with SQLAlchemy, Pydantic, and aiosqlite. 22 metadata tables. All 21 classes plus `PostSubmissionIncident` exported. This is a local import check, not CI.
 - CI: not executed for `67467aa`.
 - Decision: PASS_PENDING_REVIEW. Do not start CP-02 until this review holds. A1 remains PENDING.
+
+
+## CP-01 final verification (2026-12-29)
+
+Verified remote HEAD `60fb39d58bde48c4d1cef9e2b325e43b127ac550`.
+`67467aac3ce1097e526e7d1a094f45a12bd6e98d` is its parent. No later commit changed `models.py`.
+
+Source re-fetch at that HEAD:
+- SHA-256 `f6a3f11ff4cb27b2d668803bc109736777e70c58557c6a8415f56876b64746f7`
+- 29,497 bytes, 21 classes, `PostSubmissionIncident` import present
+- no zlib, urllib, or exec
+- mz0, mz0a, mz0b, mz1, mz2, mz3, models_identity absent (HTTP 404)
+
+Local integration at the same tree:
+- `py_compile` passed
+- Alembic head `20261228_0031`
+- `pkgutil` import sweep: 65 imported, 0 failed
+- Local pytest excluding PostgreSQL jobs: 307 passed, 1 failed, 3 skipped
+- Failure: `tests/test_version_application_binding.py::test_concurrent_decide_only_one_succeeds` returned `['approved', 'rejected']` instead of one success
+
+CI on exact HEAD `60fb39d`, run https://github.com/EngDee/codebase-migration-studio/actions/runs/52314380858 :
+- backend: success
+- frontend: success
+- clamav-eicar: success
+- postgres-rls: failure. Step "Populated migration rehearsal (0022 seed then upgrade head through 0030)" failed. Workflow still asserts `20261228_0030` (grantpilot-ci.yml). Later RLS steps skipped because of that failure.
+- browser-e2e: failure. Playwright 14 failed, 2 passed (40.8m). Failed specs include browser-security, founder-journey, founder-journey-full, and stale-evidence-load.
+
+Decision: FAILED. Canonical source is preserved. CP-02 is not authorized. A1 remains PENDING.
