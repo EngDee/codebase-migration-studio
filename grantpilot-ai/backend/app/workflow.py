@@ -145,13 +145,26 @@ async def _require_evidence_object_integrity(
     organisation_id: str,
     status_code: int = 400,
 ) -> None:
-    report = await verify_evidence_objects(
+    objects = await verify_evidence_objects(
         db, version_id=version_id, organisation_id=organisation_id
     )
-    if not report["all_match"]:
+    if not objects.get("all_match", False):
+        bad = [
+            d
+            for d in (objects.get("documents") or [])
+            if not d.get("matches")
+        ]
+        detail_parts = [
+            f"{d.get('filename') or d.get('document_id')}:{d.get('status')}"
+            for d in bad
+        ] or ["unknown mismatch"]
         raise HTTPException(
             status_code=status_code,
-            detail="Evidence object integrity check failed; approval refused",
+            detail=(
+                "Evidence object integrity failed; "
+                + "; ".join(detail_parts)
+                + ". Re-freeze required after restoring matching objects."
+            ),
         )
 
 
@@ -180,36 +193,36 @@ async def issue_approval_token(
         )
         .with_for_update()
     )
-    app = locked.scalar_one_or_none()
-    if not app:
+    app_row = locked.scalar_one_or_none()
+    if not app_row:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    if app.status not in ("draft", "pending_approval"):
+    if app_row.status not in ("draft", "pending_approval"):
         raise HTTPException(
             status_code=400,
-            detail=f"Cannot request approval from status {app.status}",
+            detail=f"Cannot request approval from status {app_row.status}",
         )
 
     version = None
     if application_version_id and package_hash:
         version = await _require_version_binding(
             db,
-            organisation_id=app.organisation_id,
-            application_id=app.id,
+            organisation_id=app_row.organisation_id,
+            application_id=app_row.id,
             application_version_id=application_version_id,
             package_hash=package_hash,
         )
         await _require_evidence_object_integrity(
             db,
             version_id=version.id,
-            organisation_id=app.organisation_id,
+            organisation_id=app_row.organisation_id,
             status_code=400,
         )
 
     # S2A-FI-04: at most one pending token per application/version (any action)
     existing_q = select(ApprovalToken).where(
-        ApprovalToken.application_id == app.id,
-        ApprovalToken.organisation_id == app.organisation_id,
+        ApprovalToken.application_id == app_row.id,
+        ApprovalToken.organisation_id == app_row.organisation_id,
         ApprovalToken.status == "pending",
     )
     if application_version_id:
@@ -223,14 +236,14 @@ async def issue_approval_token(
             detail="A pending approval token already exists for this version",
         )
 
-    if app.status == "draft":
+    if app_row.status == "draft":
         assert_transition("draft", "pending_approval")
-        app.status = "pending_approval"
+        app_row.status = "pending_approval"
 
     token = ApprovalToken(
         token=secrets.token_urlsafe(32),
-        application_id=app.id,
-        organisation_id=app.organisation_id,
+        application_id=app_row.id,
+        organisation_id=app_row.organisation_id,
         action=action,
         status="pending",
         requested_by=requested_by,
