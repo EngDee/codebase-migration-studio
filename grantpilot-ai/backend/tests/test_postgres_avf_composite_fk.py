@@ -1,6 +1,6 @@
 """R2: application_version_facts composite FK + provenance CHECK (migration 0023+).
 
-Requires PostgreSQL with migrations through current head (20261228_0030).
+Requires PostgreSQL with migrations through current head (20261228_0031).
 Uses GRANTPILOT_RLS_DATABASE_URL (app role) for integrity assertions and
 GRANTPILOT_DATABASE_URL (superuser) for catalog/revision checks when available.
 """
@@ -19,11 +19,11 @@ APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql")
 
-EXPECTED_ALEMBIC_HEAD = "20261228_0030"
+EXPECTED_ALEMBIC_HEAD = "20261228_0031"
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0030)",
+    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0031)",
 )
 
 
