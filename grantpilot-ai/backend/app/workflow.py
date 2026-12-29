@@ -197,43 +197,37 @@ async def issue_approval_token(
     if not app_row:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    if app_row.status not in ("draft", "pending_approval"):
+    # Recheck state after acquiring the authoritative lock
+    if app_row.status not in ("draft", "pending_approval", "approved"):
         raise HTTPException(
             status_code=400,
-            detail=f"Cannot request approval from status {app_row.status}",
+            detail="Application must be in draft or pending_approval to request approval",
         )
 
-    version = None
-    if application_version_id and package_hash:
-        version = await _require_version_binding(
-            db,
-            organisation_id=app_row.organisation_id,
-            application_id=app_row.id,
-            application_version_id=application_version_id,
-            package_hash=package_hash,
-        )
-        await _require_evidence_object_integrity(
-            db,
-            version_id=version.id,
-            organisation_id=app_row.organisation_id,
-            status_code=400,
-        )
-
-    # S2A-FI-04: at most one pending token per application/version (any action)
-    existing_q = select(ApprovalToken).where(
-        ApprovalToken.application_id == app_row.id,
-        ApprovalToken.organisation_id == app_row.organisation_id,
-        ApprovalToken.status == "pending",
+    version = await _require_version_binding(
+        db,
+        organisation_id=app_row.organisation_id,
+        application_id=app_row.id,
+        application_version_id=application_version_id or "",
+        package_hash=package_hash or "",
     )
-    if application_version_id:
-        existing_q = existing_q.where(
-            ApprovalToken.application_version_id == application_version_id
+
+    # S2A-FI-04: one pending approval action per application/version (any action)
+    existing_pending = await db.execute(
+        select(ApprovalToken).where(
+            ApprovalToken.application_id == app_row.id,
+            ApprovalToken.organisation_id == app_row.organisation_id,
+            ApprovalToken.status == "pending",
+            ApprovalToken.application_version_id == version.id,
         )
-    existing = await db.execute(existing_q.with_for_update())
-    if existing.scalar_one_or_none():
+    )
+    if existing_pending.scalars().first():
         raise HTTPException(
-            status_code=409,
-            detail="A pending approval token already exists for this version",
+            status_code=400,
+            detail=(
+                "A pending approval already exists for this application version; "
+                "decide or let it expire before requesting another action"
+            ),
         )
 
     if app_row.status == "draft":
@@ -241,7 +235,7 @@ async def issue_approval_token(
         app_row.status = "pending_approval"
 
     token = ApprovalToken(
-        token=secrets.token_urlsafe(32),
+        token=secrets.token_urlsafe(24),
         application_id=app_row.id,
         organisation_id=app_row.organisation_id,
         action=action,
@@ -249,8 +243,8 @@ async def issue_approval_token(
         requested_by=requested_by,
         content_digest=content_digest,
         message_preview_json=json.dumps(message_preview) if message_preview else None,
-        application_version_id=application_version_id,
-        package_hash=package_hash.lower() if package_hash else None,
+        application_version_id=version.id,
+        package_hash=version.package_hash,
         expires_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
     )
     db.add(token)
@@ -375,72 +369,78 @@ async def decide_approval(
 async def consume_approval_for_external_action(
     db: AsyncSession,
     *,
-    token_value: str,
+    application_id: str,
     organisation_id: str,
     action: str,
-    application_version_id: str,
-    package_hash: str,
+    content_digest: str | None = None,
+    application_version_id: str | None = None,
+    package_hash: str | None = None,
 ) -> ApprovalToken:
-    """Consume an approved token for an external action.
+    """Atomically consume one approved token — resists concurrent double-spend."""
+    if action not in EXTERNAL_ACTIONS:
+        raise HTTPException(status_code=400, detail="Not an external action")
 
-    Requires exact version id + hash; Application.status='approved' alone is
-    insufficient authorization for a specific version.
-    """
+    if not application_version_id or not package_hash:
+        raise HTTPException(
+            status_code=400,
+            detail="application_version_id and package_hash are required to consume approval",
+        )
+
+    app = await get_org_application(db, application_id, organisation_id)
+    if app.status != "approved":
+        raise HTTPException(
+            status_code=403,
+            detail="Application is not approved for external actions",
+        )
+
+    if action == "send_funder_email" and not (content_digest or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="content_digest is required when consuming send_funder_email",
+        )
+
     result = await db.execute(
-        select(ApprovalToken)
-        .where(ApprovalToken.token == token_value)
-        .with_for_update()
+        select(ApprovalToken).where(
+            ApprovalToken.application_id == application_id,
+            ApprovalToken.organisation_id == organisation_id,
+            ApprovalToken.action == action,
+            ApprovalToken.status == "approved",
+            ApprovalToken.application_version_id == application_version_id,
+        )
     )
-    token = result.scalar_one_or_none()
-    if not token or token.organisation_id != organisation_id:
-        raise HTTPException(status_code=404, detail="Approval token not found")
+    tokens = list(result.scalars().all())
+    token = None
+    for t in tokens:
+        if t.package_hash and t.package_hash.lower() == package_hash.strip().lower():
+            token = t
+            break
 
-    if token.status != "approved":
+    if not token:
         raise HTTPException(
-            status_code=400,
-            detail=f"Token status is {token.status}; expected approved",
+            status_code=403,
+            detail="No approved token for this external action and version binding",
         )
-    if token.action != action:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Token action is {token.action}; expected {action}",
-        )
-
-    expires = _as_utc(token.expires_at)
-    if expires and expires < datetime.now(timezone.utc):
-        token.status = "expired"
-        raise HTTPException(status_code=400, detail="Approval token expired")
 
     if not token.application_version_id or not token.package_hash:
         raise HTTPException(
-            status_code=400,
-            detail="Approval token is not bound to an application version",
-        )
-    if token.application_version_id != application_version_id:
-        raise HTTPException(
-            status_code=400,
-            detail="Token is bound to a different application version",
-        )
-    if token.package_hash.lower() != package_hash.lower():
-        raise HTTPException(
-            status_code=400,
-            detail="Token package_hash does not match requested package",
+            status_code=403,
+            detail="Approval token is not bound to an application version; re-request approval",
         )
 
-    version = await db.get(ApplicationVersion, application_version_id)
+    version = await db.get(ApplicationVersion, token.application_version_id)
     if (
         not version
         or version.organisation_id != organisation_id
-        or version.application_id != token.application_id
+        or version.application_id != application_id
     ):
         raise HTTPException(
-            status_code=400,
-            detail="Requested version does not belong to this application",
+            status_code=403,
+            detail="Bound application version does not belong to this application",
         )
-    if version.package_hash.lower() != package_hash.lower():
+    if version.package_hash.lower() != token.package_hash.lower():
         raise HTTPException(
-            status_code=400,
-            detail="Requested package_hash does not match frozen version",
+            status_code=403,
+            detail="Stale approval: frozen package_hash no longer matches token binding",
         )
 
     check = await verify_version_hash(
@@ -448,30 +448,45 @@ async def consume_approval_for_external_action(
     )
     if not check["matches"]:
         raise HTTPException(
-            status_code=400,
-            detail="Frozen package was tampered; consume refused",
+            status_code=403,
+            detail="Frozen package was tampered; external action refused",
         )
 
     await _require_evidence_object_integrity(
         db,
         version_id=version.id,
         organisation_id=organisation_id,
-        status_code=400,
+        status_code=403,
     )
+
+    expires = _as_utc(token.expires_at)
+    if expires and expires < datetime.now(timezone.utc):
+        token.status = "expired"
+        raise HTTPException(status_code=403, detail="Approval token expired")
+
+    if action == "send_funder_email" and token.content_digest and content_digest:
+        if token.content_digest != content_digest.strip():
+            raise HTTPException(
+                status_code=403,
+                detail="Message content does not match the approved digest; re-request approval",
+            )
+
+    now = datetime.now(timezone.utc)
+    values: dict = {"status": "consumed", "decided_at": token.decided_at or now}
+    if content_digest and not token.content_digest:
+        values["content_digest"] = content_digest.strip()
 
     upd = await db.execute(
         update(ApprovalToken)
         .where(
             ApprovalToken.id == token.id,
-            ApprovalToken.organisation_id == organisation_id,
             ApprovalToken.status == "approved",
         )
-        .values(status="consumed", consumed_at=datetime.now(timezone.utc))
+        .values(**values)
     )
     if upd.rowcount != 1:
-        await db.refresh(token)
         raise HTTPException(
-            status_code=400,
+            status_code=403,
             detail="Approval token already consumed or invalid",
         )
     await db.refresh(token)
