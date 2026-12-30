@@ -1,0 +1,87 @@
+name: GrantPilot Browser E2E
+
+on:
+  push:
+    branches:
+      - feature/grantpilot-ai-portal
+      - feature/grantpilot-*
+    paths:
+      - "grantpilot-ai/**"
+      - ".github/workflows/grantpilot-browser-e2e.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "grantpilot-ai/**"
+      - ".github/workflows/grantpilot-browser-e2e.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  browser-e2e:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grantpilot-ai
+    env:
+      GRANTPILOT_ENV: test
+      GRANTPILOT_DEMO_MODE: "true"
+      GRANTPILOT_RATE_LIMIT: "0"
+      GRANTPILOT_BILLING_DRY_RUN: "true"
+      GRANTPILOT_SMTP_DRY_RUN: "true"
+      GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
+      GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
+      GRANTPILOT_DATABASE_URL: "sqlite+aiosqlite:////tmp/grantpilot-e2e.db"
+      GRANTPILOT_CORS_ORIGINS: "http://localhost:5173,http://127.0.0.1:5173"
+      GRANTPILOT_PLATFORM_ADMIN_EMAILS: "e2e-admin@example.com"
+      GRANTPILOT_DISCOVERY_INLINE: "true"
+      GRANTPILOT_E2E_ADMIN_EMAIL: "e2e-admin@example.com"
+      PYTHONPATH: grantpilot-ai/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install backend deps
+        working-directory: grantpilot-ai/backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Start API
+        working-directory: grantpilot-ai/backend
+        run: |
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/gp-api.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/health >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/gp-api.log || true
+          exit 1
+      - name: Install frontend + Playwright
+        run: |
+          npm install
+          npx playwright install --with-deps chromium
+      - name: Run Playwright founder journey + browser security
+        run: npx playwright test
+        env:
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:5173
+          VITE_GRANTPILOT_API_URL: http://127.0.0.1:8000
+          VITE_GRANTPILOT_STRICT_API: "1"
+      - name: Upload API log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gp-api-log
+          path: /tmp/gp-api.log
+          if-no-files-found: ignore
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: grantpilot-ai/playwright-report
+          if-no-files-found: ignore
