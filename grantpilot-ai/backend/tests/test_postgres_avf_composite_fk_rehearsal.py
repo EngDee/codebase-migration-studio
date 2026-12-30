@@ -1,4 +1,4 @@
-"""AVF post-upgrade rehearsal (EXPECTED head 20261228_0031)."""
+"""AVF post-upgrade rehearsal (EXPECTED head 20261230_0032)."""
 from __future__ import annotations
 
 import os
@@ -13,11 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql") and SUPER_URL.startswith("postgresql")
-EXPECTED_ALEMBIC_HEAD = "20261228_0031"
+EXPECTED_ALEMBIC_HEAD = "20261230_0032"
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires PostgreSQL super + app URLs with migrations through 0031",
+    reason="Requires PostgreSQL super + app URLs with migrations through 0032",
 )
 
 
@@ -40,31 +40,36 @@ def _factory(engine):
 
 
 @pytest.mark.asyncio
-async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine):
-    super_factory = _factory(super_engine)
-    async with super_factory() as session:
-        rev = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar()
+async def test_populated_avf_constraints_after_head(super_engine, app_engine):
+    org_id = str(uuid.uuid4())
+    app_id = str(uuid.uuid4())
+    version_id = str(uuid.uuid4())
+    doc_id = str(uuid.uuid4())
+    fact_id = str(uuid.uuid4())
+    avf_id = str(uuid.uuid4())
+    opp_id = str(uuid.uuid4())
+
+    super_f = _factory(super_engine)
+    async with super_f() as session:
+        rev = (
+            await session.execute(text("SELECT version_num FROM alembic_version"))
+        ).scalar()
         assert rev == EXPECTED_ALEMBIC_HEAD, (
             f"expected alembic head {EXPECTED_ALEMBIC_HEAD}, got {rev!r}"
         )
 
-        org_id = str(uuid.uuid4())
-        opp_id = str(uuid.uuid4())
-        app_id = str(uuid.uuid4())
-        version_id = str(uuid.uuid4())
-        doc_id = str(uuid.uuid4())
-        fact_id = str(uuid.uuid4())
-        avf_id = str(uuid.uuid4())
-
         await session.execute(
-            text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
-            {"id": org_id, "name": "Rehearsal Org"},
+            text(
+                "INSERT INTO organisations (id, name) VALUES (:id, :name) "
+                "ON CONFLICT (id) DO NOTHING"
+            ),
+            {"id": org_id, "name": "AVF Rehearsal"},
         )
         await session.execute(
             text(
                 "INSERT INTO funding_opportunities "
                 "(id, title, opportunity_type, verification_status, status, record_type) "
-                "VALUES (:id, 'R', 'grant', 'verified', 'active', 'open_call')"
+                "VALUES (:id, 'AVF R', 'grant', 'verified', 'active', 'open_call')"
             ),
             {"id": opp_id},
         )
@@ -80,9 +85,9 @@ async def test_populated_migration_rehearsal_artifacts(super_engine, app_engine)
             text(
                 "INSERT INTO application_versions "
                 "(id, organisation_id, application_id, version_number, status, package_hash) "
-                "VALUES (:id, :org, :app, 1, 'frozen', :ph)"
+                "VALUES (:id, :org, :app, 1, 'frozen', :hash)"
             ),
-            {"id": version_id, "org": org_id, "app": app_id, "ph": "a" * 64},
+            {"id": version_id, "org": org_id, "app": app_id, "hash": "d" * 64},
         )
         await session.execute(
             text(
