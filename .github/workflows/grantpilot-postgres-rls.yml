@@ -56,75 +56,132 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Create roles and migrate
+      - name: Create non-superuser roles (before Alembic so worker policy applies)
         run: |
-          python << 'PY'
-          import asyncio
-          import asyncpg
-
-          async def main():
-              conn = await asyncpg.connect(
-                  user="grantpilot",
-                  password="grantpilot",
-                  database="grantpilot",
-                  host="localhost",
-                  port=5432,
-              )
-              try:
-                  await conn.execute("CREATE ROLE grantpilot_app LOGIN PASSWORD 'grantpilot_app'")
-              except Exception:
-                  pass
-              try:
-                  await conn.execute("CREATE ROLE grantpilot_worker LOGIN PASSWORD 'grantpilot_worker'")
-              except Exception:
-                  pass
-              await conn.execute("GRANT CONNECT ON DATABASE grantpilot TO grantpilot_app")
-              await conn.execute("GRANT CONNECT ON DATABASE grantpilot TO grantpilot_worker")
-              await conn.close()
-
-          asyncio.run(main())
+          python - <<'PY'
+          import psycopg
+          conn = psycopg.connect("postgresql://grantpilot:grantpilot@localhost:5432/grantpilot", autocommit=True)
+          with conn.cursor() as cur:
+              for role, pw in (("grantpilot_app", "grantpilot_app"), ("grantpilot_worker", "grantpilot_worker")):
+                  cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+                  if not cur.fetchone():
+                      cur.execute(
+                          f"CREATE ROLE {role} LOGIN PASSWORD '{pw}' NOSUPERUSER NOBYPASSRLS"
+                      )
+                  cur.execute(f"GRANT CONNECT ON DATABASE grantpilot TO {role}")
+                  cur.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
+          conn.close()
+          print("roles ready")
+          PY
+      - name: Populated migration rehearsal (0022 seed then upgrade head through 0032)
+        run: |
+          set -euo pipefail
+          alembic upgrade 20261220_0022
+          python - <<'PY'
+          import uuid
+          import psycopg
+          conn = psycopg.connect("postgresql://grantpilot:grantpilot@localhost:5432/grantpilot", autocommit=True)
+          org = str(uuid.uuid4())
+          opp = str(uuid.uuid4())
+          app = str(uuid.uuid4())
+          ver = str(uuid.uuid4())
+          doc = str(uuid.uuid4())
+          fact = str(uuid.uuid4())
+          avf = str(uuid.uuid4())
+          with conn.cursor() as cur:
+              cur.execute("INSERT INTO organisations (id, name) VALUES (%s, %s)", (org, "Populated Mig Org"))
+              cur.execute("INSERT INTO funding_opportunities (id, title, opportunity_type, verification_status, status, record_type) VALUES (%s, 'Populated', 'grant', 'verified', 'active', 'open_call')", (opp,))
+              cur.execute("INSERT INTO applications (id, organisation_id, opportunity_id, status) VALUES (%s, %s, %s, 'draft')", (app, org, opp))
+              cur.execute("INSERT INTO application_versions (id, organisation_id, application_id, version_number, status, package_hash) VALUES (%s, %s, %s, 1, 'frozen', %s)", (ver, org, app, "a" * 64))
+              cur.execute("INSERT INTO documents (id, organisation_id, filename, category, size_bytes, storage_key, content_hash) VALUES (%s, %s, 'p.pdf', 'other', 1, %s, %s)", (doc, org, f"{org}/p.pdf", "b" * 64))
+              cur.execute("INSERT INTO document_facts (id, organisation_id, document_id, fact_key, fact_value, status) VALUES (%s, %s, %s, 'reg', 'R-POP', 'confirmed')", (fact, org, doc))
+              cur.execute("INSERT INTO application_version_facts (id, organisation_id, version_id, document_fact_id, document_id, fact_key, fact_value, content_hash) VALUES (%s, %s, %s, %s, %s, 'reg', 'R-POP', %s)", (avf, org, ver, fact, doc, "b" * 64))
+              cur.execute("CREATE TABLE IF NOT EXISTS _ci_mig_rehearsal (k text PRIMARY KEY, v text NOT NULL)")
+              for k, v in (("org", org), ("fact", fact), ("avf", avf), ("doc", doc), ("ver", ver)):
+                  cur.execute("INSERT INTO _ci_mig_rehearsal (k, v) VALUES (%s, %s) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v", (k, v))
+          conn.close()
+          print("seeded populated data at 20261220_0022")
           PY
           alembic upgrade head
-          python << 'PY'
-          import psycopg2
-          conn = psycopg2.connect(
-              dbname="grantpilot",
-              user="grantpilot",
-              password="grantpilot",
-              host="localhost",
-              port=5432,
-          )
-          conn.autocommit = True
-          cur = conn.cursor()
-          cur.execute("GRANT USAGE ON SCHEMA public TO grantpilot_app")
-          cur.execute("GRANT USAGE ON SCHEMA public TO grantpilot_worker")
-          cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app")
-          cur.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app")
-          cur.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO grantpilot_worker")
-          # immutable version tables: app insert/select only
-          for t in ("application_versions", "application_version_documents", "application_version_facts"):
-              cur.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM grantpilot_app")
-              cur.execute(f"GRANT SELECT, INSERT ON {t} TO grantpilot_app")
-              cur.execute(f"REVOKE ALL ON TABLE {t} FROM grantpilot_worker")
-              cur.execute(f"GRANT SELECT ON {t} TO grantpilot_worker")
-          cur.execute("REVOKE UPDATE, DELETE, TRUNCATE ON source_evidence FROM grantpilot_app")
-          cur.execute("GRANT SELECT, INSERT ON source_evidence TO grantpilot_app")
-          cur.execute("REVOKE ALL ON TABLE source_evidence FROM grantpilot_worker")
-          cur.execute("GRANT SELECT, INSERT ON source_evidence TO grantpilot_worker")
-          cur.execute("GRANT SELECT, UPDATE ON email_outbox TO grantpilot_worker")
-          cur.execute("GRANT SELECT ON applications TO grantpilot_worker")
-          cur.execute("GRANT SELECT ON approval_tokens TO grantpilot_worker")
-          cur.execute("GRANT SELECT, INSERT, UPDATE ON document_scan_jobs TO grantpilot_worker")
-          cur.execute("GRANT SELECT, INSERT ON document_scan_attempts TO grantpilot_worker")
-          cur.execute("GRANT SELECT, UPDATE ON documents TO grantpilot_worker")
-          cur.execute("REVOKE ALL ON TABLE auth_sessions FROM grantpilot_worker")
-          cur.execute("REVOKE ALL ON TABLE audit_events FROM grantpilot_worker")
-          cur.execute("DROP POLICY IF EXISTS worker_outbox_dispatch ON email_outbox")
-          cur.execute("CREATE POLICY worker_outbox_dispatch ON email_outbox FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
-          cur.execute("DROP POLICY IF EXISTS worker_scan_jobs ON document_scan_jobs")
-          cur.execute("CREATE POLICY worker_scan_jobs ON document_scan_jobs FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
-          cur.execute("DROP POLICY IF EXISTS worker_scan_attempts ON document_scan_attempts")
-          cur.execute("CREATE POLICY worker_scan_attempts ON document_scan_attempts FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
+          python - <<'PY'
+          import psycopg
+          conn = psycopg.connect("postgresql://grantpilot:grantpilot@localhost:5432/grantpilot", autocommit=True)
+          with conn.cursor() as cur:
+              cur.execute("SELECT version_num FROM alembic_version")
+              rev = cur.fetchone()[0]
+              assert rev == "20261230_0032", rev
+              for name in (
+                  "uq_document_facts_id_doc_org",
+                  "ck_avf_fact_provenance_nullability",
+                  "fk_avf_document_fact_doc_org",
+                  "uq_document_scan_jobs_id_org",
+                  "fk_post_submission_incidents_app_org",
+                  "fk_post_submission_incidents_doc_org",
+                  "fk_post_submission_incidents_version_app_org",
+                  "fk_document_scan_attempts_job_org",
+              ):
+                  cur.execute("SELECT 1 FROM pg_constraint WHERE conname = %s", (name,))
+                  assert cur.fetchone(), f"missing {name}"
+              cur.execute("SELECT 1 FROM information_schema.tables WHERE table_name='document_scan_jobs'")
+              assert cur.fetchone()
+              cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name='document_scan_jobs' AND column_name='lease_token'")
+              assert cur.fetchone()
+              cur.execute("SELECT relrowsecurity FROM pg_class WHERE relname='document_scan_jobs'")
+              rls = cur.fetchone()
+              assert rls and rls[0] is True
+              cur.execute("SELECT 1 FROM information_schema.tables WHERE table_name='source_evidence'")
+              assert cur.fetchone()
+              cur.execute("SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relname='source_evidence' AND t.tgname='source_evidence_immutable'")
+              assert cur.fetchone()
+              for col in ("scan_status", "scan_result", "scanned_at", "scan_content_hash"):
+                  cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name='documents' AND column_name=%s", (col,))
+                  assert cur.fetchone(), col
+              cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'fact'")
+              fact = cur.fetchone()[0]
+              cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'avf'")
+              avf = cur.fetchone()[0]
+              cur.execute("SELECT fact_value FROM document_facts WHERE id = %s", (fact,))
+              assert cur.fetchone()[0] == "R-POP"
+              cur.execute("SELECT fact_value FROM application_version_facts WHERE id = %s", (avf,))
+              assert cur.fetchone()[0] == "R-POP"
+              print("populated migration rehearsal OK: revision=20261230_0032 + lease_token")
+          conn.close()
+          PY
+      - name: Grant table privileges to app and worker roles
+        run: |
+          python - <<'PY'
+          import psycopg
+          conn = psycopg.connect("postgresql://grantpilot:grantpilot@localhost:5432/grantpilot", autocommit=True)
+          with conn.cursor() as cur:
+              cur.execute("GRANT USAGE ON SCHEMA public TO grantpilot_app")
+              cur.execute("GRANT USAGE ON SCHEMA public TO grantpilot_worker")
+              cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app")
+              cur.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app")
+              cur.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO grantpilot_worker")
+              # immutable version tables: app insert/select only
+              for t in ("application_versions", "application_version_documents", "application_version_facts"):
+                  cur.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM grantpilot_app")
+                  cur.execute(f"GRANT SELECT, INSERT ON {t} TO grantpilot_app")
+                  cur.execute(f"REVOKE ALL ON TABLE {t} FROM grantpilot_worker")
+                  cur.execute(f"GRANT SELECT ON {t} TO grantpilot_worker")
+              cur.execute("REVOKE UPDATE, DELETE, TRUNCATE ON source_evidence FROM grantpilot_app")
+              cur.execute("GRANT SELECT, INSERT ON source_evidence TO grantpilot_app")
+              cur.execute("REVOKE ALL ON TABLE source_evidence FROM grantpilot_worker")
+              cur.execute("GRANT SELECT, INSERT ON source_evidence TO grantpilot_worker")
+              cur.execute("GRANT SELECT, UPDATE ON email_outbox TO grantpilot_worker")
+              cur.execute("GRANT SELECT ON applications TO grantpilot_worker")
+              cur.execute("GRANT SELECT ON approval_tokens TO grantpilot_worker")
+              cur.execute("GRANT SELECT, INSERT, UPDATE ON document_scan_jobs TO grantpilot_worker")
+              cur.execute("GRANT SELECT, INSERT ON document_scan_attempts TO grantpilot_worker")
+              cur.execute("GRANT SELECT, UPDATE ON documents TO grantpilot_worker")
+              cur.execute("REVOKE ALL ON TABLE auth_sessions FROM grantpilot_worker")
+              cur.execute("REVOKE ALL ON TABLE audit_events FROM grantpilot_worker")
+              cur.execute("DROP POLICY IF EXISTS worker_outbox_dispatch ON email_outbox")
+              cur.execute("CREATE POLICY worker_outbox_dispatch ON email_outbox FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
+              cur.execute("DROP POLICY IF EXISTS worker_scan_jobs ON document_scan_jobs")
+              cur.execute("CREATE POLICY worker_scan_jobs ON document_scan_jobs FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
+              cur.execute("DROP POLICY IF EXISTS worker_scan_attempts ON document_scan_attempts")
+              cur.execute("CREATE POLICY worker_scan_attempts ON document_scan_attempts FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
           conn.close()
           print("grants ready")
           PY
