@@ -1,6 +1,12 @@
 /** GrantPilot API client — cookie session + CSRF (no localStorage token). */
 
-const API_BASE = import.meta.env.VITE_GRANTPILOT_API_URL || "http://localhost:8001";
+import { resolveApiBase } from "./resolveApiBase";
+
+const API_BASE = resolveApiBase({
+  explicit: import.meta.env.VITE_GRANTPILOT_API_URL,
+  strict: import.meta.env.VITE_GRANTPILOT_STRICT_API,
+  dev: import.meta.env.DEV,
+});
 
 /** CSRF synchronizer token kept in memory only — never localStorage/sessionStorage. */
 let csrfToken: string | null = null;

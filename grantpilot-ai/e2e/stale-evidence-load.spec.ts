@@ -1,9 +1,7 @@
 import { test, expect, type Route } from "@playwright/test";
+import { e2eApiBase } from "./apiBase";
 
-const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_URL || "http://127.0.0.1:8001").replace(
-  /\/$/,
-  "",
-);
+const API = e2eApiBase();
 
 /**
  * S2A-FI-07 regression: delayed documents response for application A must not

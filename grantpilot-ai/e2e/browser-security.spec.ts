@@ -7,10 +7,9 @@
  */
 import { test, expect } from "@playwright/test";
 
-const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_URL || "http://127.0.0.1:8001").replace(
-  /\/$/,
-  "",
-);
+import { e2eApiBase } from "./apiBase";
+
+const API = e2eApiBase();
 const PAGE_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:5173").replace(/\/$/, "");
 
 async function registerViaUi(page: import("@playwright/test").Page) {

@@ -511,7 +511,8 @@ jobs:
         run: npx playwright test
         env:
           PLAYWRIGHT_BASE_URL: http://127.0.0.1:5173
-          VITE_API_BASE: http://127.0.0.1:8000
+          VITE_GRANTPILOT_API_URL: http://127.0.0.1:8000
+          VITE_GRANTPILOT_STRICT_API: "1"
       - name: Upload API log
         if: always()
         uses: actions/upload-artifact@v4

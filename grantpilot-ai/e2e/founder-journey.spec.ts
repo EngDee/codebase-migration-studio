@@ -4,10 +4,9 @@ import { fileURLToPath } from "url";
 import fs from "fs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_URL || "http://127.0.0.1:8001").replace(
-  /\/$/,
-  "",
-);
+import { e2eApiBase } from "./apiBase";
+
+const API = e2eApiBase();
 
 type ApiNote = { method: string; url: string; status: number };
 

@@ -10,11 +10,10 @@ import path from "path";
 import { fileURLToPath } from "url";
 import fs from "fs";
 
+import { e2eApiBase } from "./apiBase";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const API = (process.env.VITE_GRANTPILOT_API_URL || process.env.GRANTPILOT_API_URL || "http://127.0.0.1:8001").replace(
-  /\/$/,
-  "",
-);
+const API = e2eApiBase();
 const ADMIN_EMAIL = process.env.GRANTPILOT_E2E_ADMIN_EMAIL || "e2e-admin@example.com";
 
 type ApiNote = { method: string; url: string; status: number };
