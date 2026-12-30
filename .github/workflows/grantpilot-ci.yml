@@ -1,1 +1,75 @@
-PLACEHOLDER
+name: GrantPilot CI
+
+on:
+  push:
+    branches:
+      - feature/grantpilot-ai-portal
+      - feature/grantpilot-*
+    paths:
+      - "grantpilot-ai/**"
+      - ".github/workflows/grantpilot-ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "grantpilot-ai/**"
+      - ".github/workflows/grantpilot-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grantpilot-ai/backend
+    env:
+      GRANTPILOT_ENV: test
+      GRANTPILOT_DEMO_MODE: "true"
+      GRANTPILOT_RATE_LIMIT: "0"
+      GRANTPILOT_BILLING_DRY_RUN: "true"
+      GRANTPILOT_SMTP_DRY_RUN: "true"
+      GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
+      GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
+      GRANTPILOT_DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      GRANTPILOT_CORS_ORIGINS: "http://localhost:5173,http://127.0.0.1:5173"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Pytest
+        run: >-
+          pytest -q
+          --ignore=tests/test_postgres_rls.py
+          --ignore=tests/test_postgres_worker_role.py
+          --ignore=tests/test_postgres_worker_lifecycle.py
+          --ignore=tests/test_postgres_auth_sessions.py
+          --ignore=tests/test_postgres_audit_integrity.py
+          --ignore=tests/test_postgres_version_immutability.py
+          --ignore=tests/test_postgres_source_evidence_immutability.py
+          --ignore=tests/test_postgres_concurrent_freeze.py
+          --ignore=tests/test_postgres_avf_composite_fk.py
+          --ignore=tests/test_postgres_avf_composite_fk_rehearsal.py
+          --ignore=tests/test_postgres_fact_freeze_race.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grantpilot-ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install & build
+        run: |
+          npm install
+          npm run build
