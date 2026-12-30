@@ -29,8 +29,8 @@ See [PROTOCOL.md](./PROTOCOL.md).
 - `VERIFIED` never means `ACCEPTED` without explicit owner approval.
 - Interruptions use `INTERRUPTED_TOKEN_LIMIT` or `INTERRUPTED_SESSION`.
 
-## Active tasks
+## Task index
 
 | Task ID | Checkpoint | Status | Notes |
 |---------|------------|--------|-------|
-| F09 | F-09 | IN_PROGRESS | Protocol bootstrap |
+| F09 | F-09 | **ACCEPTED / CLOSED** | S1–S7 VERIFIED; owner David Muigai Miringu |

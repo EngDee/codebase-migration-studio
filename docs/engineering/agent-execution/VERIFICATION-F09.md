@@ -8,7 +8,8 @@
 | main modified | **no** (`333410c07ba4448dc9f254daf4d3c411dcdaebe5`) |
 | PR #4 merged | **no** |
 | Status after verification | **VERIFIED** |
-| ACCEPTED | **no** (owner approval required) |
+| Owner acceptance (later) | **ACCEPTED** — see `ACCEPTANCE-F09.md` |
+| Verification evidence commit | `f87aa417b783ef4ed206cba875aa90ac07e9ee15` |
 
 ## Results matrix
 
@@ -28,7 +29,7 @@
 |-------|--------|
 | Token exhaustion cannot silent-complete | PASS (status model) |
 | No VERIFIED without evidence | PASS (S2) |
-| No ACCEPTED without owner | PASS (explicit) |
+| No ACCEPTED without owner | PASS (explicit; later granted in ACCEPTANCE-F09) |
 | Local commit ≠ remote | PASS (S4) |
 | No silent overwrite of unrelated work | PASS (isolated worktrees) |
 | Incomplete suite not marked passing | PASS (S2) |
@@ -38,6 +39,6 @@
 
 None identified during live runs.
 
-## Final remote tip after this evidence commit
+## Raw log retention
 
-Recorded by push; see branch tip after merge of this file.
+Ephemeral simulation outputs were written under `/tmp/f09-live/evidence2/` during the verification session. Those files are **not** stored in git. Durable evidence is this document and commit `f87aa417b783ef4ed206cba875aa90ac07e9ee15`. No reconstructed fake logs are presented as original transcripts.

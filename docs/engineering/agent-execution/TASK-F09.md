@@ -4,9 +4,9 @@
 |-------|-------|
 | Task ID | F09 |
 | Checkpoint ID | F-09 |
-| Status | IMPLEMENTATION_COMPLETE |
+| Status | **ACCEPTED** |
 | Created | 2026-12-30T11:56:00Z |
-| Updated | 2026-12-30T12:10:00Z |
+| Updated | 2026-12-30 (owner acceptance) |
 
 ## Objective
 
@@ -30,47 +30,25 @@ Implement a durable execution-continuity protocol so AI coding agents can recove
 | Repository | EngDee/codebase-migration-studio |
 | Branch | feature/grantpilot-ai-portal |
 | Starting SHA | 9db51fb3d47e2644a6a1556cfc9e867cfa88f149 |
-| Working tree | assumed clean at remote HEAD (agent session has no local clone by default) |
-| Remote HEAD (start) | 9db51fb3d47e2644a6a1556cfc9e867cfa88f149 |
 | PR | #4 open, draft, unmerged |
 
-## Implementation SHAs
+## Key SHAs
 
-| Commit | Message |
-|--------|---------|
-| 3cc61bf3625534f5072292a3c902629752a0c4e3 | protocol, README, templates |
-| (this commit) | task ledgers, simulations, checkpoint |
-
-## Files expected to change
-
-- `docs/engineering/agent-execution/*`
-- `docs/engineering/checkpoints/F-09-agent-continuity.md`
+| Role | SHA |
+|------|-----|
+| Implementation tip | 2f5812f87036127d524eb168ef4e6640adaed2cc |
+| Verification evidence | f87aa417b783ef4ed206cba875aa90ac07e9ee15 |
 
 ## Acceptance criteria
 
-- [x] Protocol documents the mandatory ledger, progress checkpoints, token exhaustion, recovery, state model, file integrity, and safe commit policy
+- [x] Protocol documents mandatory ledger, progress, token exhaustion, recovery, state model, file integrity, safe commit policy
 - [x] Templates exist for TASK / PROGRESS / RECOVERY
-- [x] F-09 itself is tracked with TASK/PROGRESS/RECOVERY records
-- [x] Simulation matrix covers the seven required interruption scenarios
+- [x] F-09 tracked with TASK/PROGRESS/RECOVERY records
+- [x] Simulation matrix covers seven interruption scenarios
 - [x] No application code behaviour changed by this checkpoint
 - [x] main unchanged; PR #4 not merged; no force-push
-- [ ] Owner ACCEPTED (requires explicit approval)
-
-## Required tests
-
-- Manual: recovery checklist applied against branch HEAD after push
-- Simulation walkthrough documented in SIMULATIONS.md
-- Verify remote tree contains agent-execution files after commit
-
-## Prohibited actions
-
-- Do not merge PR #4
-- Do not modify main
-- Do not force-push
-- Do not deploy
-- Do not enable live billing or external submissions
-- Do not delete uncommitted user work
-- Do not reconstruct critical application source from summaries
+- [x] Live S1–S7 VERIFIED
+- [x] Owner ACCEPTED — David Muigai Miringu
 
 ## Status history
 
@@ -80,3 +58,5 @@ Implement a durable execution-continuity protocol so AI coding agents can recove
 | 2026-12-30T12:00:00Z | IN_PROGRESS | Protocol and templates authored |
 | 2026-12-30T12:05:00Z | CHECKPOINT_SAVED | First push 3cc61bf |
 | 2026-12-30T12:10:00Z | IMPLEMENTATION_COMPLETE | Ledgers + simulations + checkpoint doc |
+| 2026-12-30T12:09:31Z | VERIFIED | Live S1–S7 evidence commit f87aa417 |
+| 2026-12-30 | **ACCEPTED** | Owner David Muigai Miringu; checkpoint CLOSED |
