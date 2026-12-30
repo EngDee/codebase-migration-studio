@@ -1,10 +1,10 @@
-"""Durable post-submission trust incidents (A1 Workstream F)."""
+"""Durable post-submission trust incidents (A1 Workstream F / F-03)."""
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -15,9 +15,35 @@ def _uuid() -> str:
 
 
 class PostSubmissionIncident(Base):
-    """Tenant-scoped ledger when trust is revoked after application submission."""
+    """Tenant-scoped ledger when trust is revoked after application submission.
+
+    F-03: application and document must belong to the same organisation as the
+    incident. application_version_id is optional; when set it must reference a
+    version of the same application within the same organisation.
+    """
 
     __tablename__ = "post_submission_incidents"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["application_id", "organisation_id"],
+            ["applications.id", "applications.organisation_id"],
+            name="fk_post_submission_incidents_app_org",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "organisation_id"],
+            ["documents.id", "documents.organisation_id"],
+            name="fk_post_submission_incidents_doc_org",
+        ),
+        ForeignKeyConstraint(
+            ["application_version_id", "application_id", "organisation_id"],
+            [
+                "application_versions.id",
+                "application_versions.application_id",
+                "application_versions.organisation_id",
+            ],
+            name="fk_post_submission_incidents_version_app_org",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     organisation_id: Mapped[str] = mapped_column(

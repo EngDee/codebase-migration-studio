@@ -1,4 +1,4 @@
-"""Durable malware scan job records (S1-02 / A1). Imported by models package for metadata."""
+"""Durable malware scan job records (S1-02 / A1 / F-03). Imported by models package for metadata."""
 from __future__ import annotations
 
 import uuid
@@ -28,6 +28,7 @@ class DocumentScanJob(Base):
             ["documents.id", "documents.organisation_id"],
             name="fk_document_scan_jobs_doc_org",
         ),
+        UniqueConstraint("id", "organisation_id", name="uq_document_scan_jobs_id_org"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -55,11 +56,19 @@ class DocumentScanJob(Base):
 
 
 class DocumentScanAttempt(Base):
-    """Append-only claim/outcome record for a scan job generation."""
+    """Append-only claim/outcome record for a scan job generation.
+
+    F-03: job_id must reference a scan job in the same organisation.
+    """
 
     __tablename__ = "document_scan_attempts"
     __table_args__ = (
         UniqueConstraint("job_id", "attempt_number", name="uq_scan_attempt_number"),
+        ForeignKeyConstraint(
+            ["job_id", "organisation_id"],
+            ["document_scan_jobs.id", "document_scan_jobs.organisation_id"],
+            name="fk_document_scan_attempts_job_org",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
