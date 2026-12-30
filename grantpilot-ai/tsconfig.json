@@ -13,5 +13,10 @@
     "jsx": "react-jsx",
     "strict": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": [
+    "src/**/*.test.mts",
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx"
+  ]
 }

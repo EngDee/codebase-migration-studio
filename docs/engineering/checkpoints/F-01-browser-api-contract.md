@@ -2,69 +2,54 @@
 
 | Field | Value |
 |-------|--------|
-| Baseline SHA | 8770c022e4a63d1c8e04f9de730debf17b26d2cd |
-| Implementation SHA | 6eb6df5811cda25e66af9040cfafd91dbd16d9be |
-| Closure | **FAIL** (source corrected; full Playwright suite not executed on the corrected commit) |
+| Baseline SHA (API contract) | 8770c022e4a63d1c8e04f9de730debf17b26d2cd |
+| API contract implementation | 6eb6df5811cda25e66af9040cfafd91dbd16d9be |
+| TypeScript build fix parent | 1c41484f026894499f8088d29e30923f18b6797b |
+| TypeScript build fix SHA | (this commit) |
+| Closure | **PARTIAL** — production `npm run build` PASS locally; full Playwright + CI on this SHA still required for PASS |
 
-## Problem
+## Problem (build)
 
-`grantpilot-ai/src/api.ts` read `VITE_GRANTPILOT_API_URL` and otherwise used `http://localhost:8001`.
-CI job `browser-e2e` starts uvicorn on port **8000** and exported `VITE_API_BASE`, which the client never reads.
-Playwright specs repeated the 8001 fallback.
+`tsc --noEmit` failed on current HEAD:
 
-## Root cause
+```
+src/resolveApiBase.test.mts(1,20): error TS2307:
+Cannot find module 'node:assert/strict' or its corresponding type declarations.
+```
 
-Two names and two ports. The browser always missed the CI API.
+Production `tsconfig.json` included all of `src`, so the Node-only unit test entered the browser application compilation scope.
 
-## Files inspected
+## Correction
 
-- grantpilot-ai/src/api.ts
-- grantpilot-ai/src/vite-env.d.ts
-- grantpilot-ai/vite.config.ts
-- grantpilot-ai/playwright.config.ts
-- grantpilot-ai/package.json
-- grantpilot-ai/e2e/*.spec.ts
-- grantpilot-ai/docker-compose.yml (local API remains port 8001)
-- .github/workflows/grantpilot-ci.yml
+Exclude Node/unit test files from production TypeScript compilation:
 
-## Files changed
+- `src/**/*.test.mts`
+- `src/**/*.test.ts`
+- `src/**/*.test.tsx`
 
-- grantpilot-ai/src/resolveApiBase.ts (new)
-- grantpilot-ai/src/resolveApiBase.test.mts (new)
-- grantpilot-ai/src/api.ts
-- grantpilot-ai/src/vite-env.d.ts
-- grantpilot-ai/e2e/apiBase.ts (new)
-- grantpilot-ai/e2e/founder-journey.spec.ts
-- grantpilot-ai/e2e/founder-journey-full.spec.ts
-- grantpilot-ai/e2e/browser-security.spec.ts
-- grantpilot-ai/e2e/stale-evidence-load.spec.ts
-- grantpilot-ai/package.json
-- .github/workflows/grantpilot-ci.yml
+Strict compiler options unchanged. The five resolver tests remain and run via `npm run test:api-base` (`node --experimental-strip-types`).
 
-## Contract
+## Local verification (this fix)
+
+```
+npx tsc --noEmit          → exit 0
+npm run test:api-base     → resolveApiBase: 5 passed, 0 failed
+npm run build             → tsc --noEmit && vite build → exit 0
+```
+
+## Contract (unchanged)
 
 | Context | Value |
 |---------|--------|
 | Canonical variable | `VITE_GRANTPILOT_API_URL` |
 | CI | `http://127.0.0.1:8000` plus `VITE_GRANTPILOT_STRICT_API=1` |
-| Local dev if unset | `http://127.0.0.1:8001` (docker-compose / RUNBOOK-LOCAL) |
-| Production or strict without the variable | throw; no port guess |
-| Removed | `VITE_API_BASE` |
+| Local dev if unset | `http://127.0.0.1:8001` |
+| Strict / production without variable | throw; no port guess |
 
-## Tests run
+## Outstanding for F-01 PASS
 
-```
-node --experimental-strip-types src/resolveApiBase.test.mts
-resolveApiBase: 5 passed, 0 failed
-```
+- [ ] GitHub Actions GrantPilot CI green on the fix commit
+- [ ] Complete Playwright suite executes (not skipped) on that commit
+- [ ] No accidental port-8001 fallback in CI browser runs
 
-Playwright: **NOT_RUN** (no browser/backend matrix executed here).
-CI on the corrected commit: **NOT_RUN** until this commit is pushed and Actions finishes.
-
-## Security
-
-No secrets added to Vite env. CSRF and cookie session client behaviour unchanged. Only the base URL resolver changed.
-
-## Outstanding
-
-F-01 stays FAIL until Playwright on the implementation SHA reports the existing browser suite passing, with requests aimed at port 8000.
+F-09 remains CLOSED. F-02+ not started.
