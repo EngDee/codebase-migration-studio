@@ -158,7 +158,8 @@ jobs:
               cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app")
               cur.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app")
               cur.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO grantpilot_worker")
-              # immutable version tables: app insert/select only
+              cur.execute("REVOKE UPDATE, DELETE ON audit_events FROM grantpilot_app")
+              cur.execute("GRANT SELECT, INSERT ON audit_events TO grantpilot_app")
               for t in ("application_versions", "application_version_documents", "application_version_facts"):
                   cur.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM grantpilot_app")
                   cur.execute(f"GRANT SELECT, INSERT ON {t} TO grantpilot_app")
