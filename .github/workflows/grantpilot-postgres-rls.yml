@@ -1,1 +1,146 @@
-PLACEHOLDER
+name: GrantPilot Postgres RLS
+
+on:
+  push:
+    branches:
+      - feature/grantpilot-ai-portal
+      - feature/grantpilot-*
+    paths:
+      - "grantpilot-ai/**"
+      - ".github/workflows/grantpilot-postgres-rls.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "grantpilot-ai/**"
+      - ".github/workflows/grantpilot-postgres-rls.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-rls:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: grantpilot-ai/backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: grantpilot
+          POSTGRES_PASSWORD: grantpilot
+          POSTGRES_DB: grantpilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grantpilot -d grantpilot"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      GRANTPILOT_ENV: test
+      GRANTPILOT_SMTP_DRY_RUN: "true"
+      GRANTPILOT_JWT_SECRET: "ci-test-jwt-secret-not-for-production-use"
+      GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
+      GRANTPILOT_DATABASE_URL: "postgresql+asyncpg://grantpilot:grantpilot@localhost:5432/grantpilot"
+      GRANTPILOT_RLS_DATABASE_URL: "postgresql+asyncpg://grantpilot_app:grantpilot_app@localhost:5432/grantpilot"
+      GRANTPILOT_WORKER_DATABASE_URL: "postgresql+asyncpg://grantpilot_worker:grantpilot_worker@localhost:5432/grantpilot"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Create roles and migrate
+        run: |
+          python << 'PY'
+          import asyncio
+          import asyncpg
+
+          async def main():
+              conn = await asyncpg.connect(
+                  user="grantpilot",
+                  password="grantpilot",
+                  database="grantpilot",
+                  host="localhost",
+                  port=5432,
+              )
+              try:
+                  await conn.execute("CREATE ROLE grantpilot_app LOGIN PASSWORD 'grantpilot_app'")
+              except Exception:
+                  pass
+              try:
+                  await conn.execute("CREATE ROLE grantpilot_worker LOGIN PASSWORD 'grantpilot_worker'")
+              except Exception:
+                  pass
+              await conn.execute("GRANT CONNECT ON DATABASE grantpilot TO grantpilot_app")
+              await conn.execute("GRANT CONNECT ON DATABASE grantpilot TO grantpilot_worker")
+              await conn.close()
+
+          asyncio.run(main())
+          PY
+          alembic upgrade head
+          python << 'PY'
+          import psycopg2
+          conn = psycopg2.connect(
+              dbname="grantpilot",
+              user="grantpilot",
+              password="grantpilot",
+              host="localhost",
+              port=5432,
+          )
+          conn.autocommit = True
+          cur = conn.cursor()
+          cur.execute("GRANT USAGE ON SCHEMA public TO grantpilot_app")
+          cur.execute("GRANT USAGE ON SCHEMA public TO grantpilot_worker")
+          cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO grantpilot_app")
+          cur.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO grantpilot_app")
+          cur.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO grantpilot_worker")
+          # immutable version tables: app insert/select only
+          for t in ("application_versions", "application_version_documents", "application_version_facts"):
+              cur.execute(f"REVOKE UPDATE, DELETE, TRUNCATE ON {t} FROM grantpilot_app")
+              cur.execute(f"GRANT SELECT, INSERT ON {t} TO grantpilot_app")
+              cur.execute(f"REVOKE ALL ON TABLE {t} FROM grantpilot_worker")
+              cur.execute(f"GRANT SELECT ON {t} TO grantpilot_worker")
+          cur.execute("REVOKE UPDATE, DELETE, TRUNCATE ON source_evidence FROM grantpilot_app")
+          cur.execute("GRANT SELECT, INSERT ON source_evidence TO grantpilot_app")
+          cur.execute("REVOKE ALL ON TABLE source_evidence FROM grantpilot_worker")
+          cur.execute("GRANT SELECT, INSERT ON source_evidence TO grantpilot_worker")
+          cur.execute("GRANT SELECT, UPDATE ON email_outbox TO grantpilot_worker")
+          cur.execute("GRANT SELECT ON applications TO grantpilot_worker")
+          cur.execute("GRANT SELECT ON approval_tokens TO grantpilot_worker")
+          cur.execute("GRANT SELECT, INSERT, UPDATE ON document_scan_jobs TO grantpilot_worker")
+          cur.execute("GRANT SELECT, INSERT ON document_scan_attempts TO grantpilot_worker")
+          cur.execute("GRANT SELECT, UPDATE ON documents TO grantpilot_worker")
+          cur.execute("REVOKE ALL ON TABLE auth_sessions FROM grantpilot_worker")
+          cur.execute("REVOKE ALL ON TABLE audit_events FROM grantpilot_worker")
+          cur.execute("DROP POLICY IF EXISTS worker_outbox_dispatch ON email_outbox")
+          cur.execute("CREATE POLICY worker_outbox_dispatch ON email_outbox FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
+          cur.execute("DROP POLICY IF EXISTS worker_scan_jobs ON document_scan_jobs")
+          cur.execute("CREATE POLICY worker_scan_jobs ON document_scan_jobs FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
+          cur.execute("DROP POLICY IF EXISTS worker_scan_attempts ON document_scan_attempts")
+          cur.execute("CREATE POLICY worker_scan_attempts ON document_scan_attempts FOR ALL TO grantpilot_worker USING (true) WITH CHECK (true)")
+          conn.close()
+          print("grants ready")
+          PY
+      - name: RLS + worker + auth + audit + version/source-evidence immutability + AVF + races + F-03 tenant-bound FK
+        run: >-
+          pytest -q
+          tests/test_postgres_rls.py
+          tests/test_postgres_worker_role.py
+          tests/test_postgres_worker_lifecycle.py
+          tests/test_postgres_auth_sessions.py
+          tests/test_postgres_audit_integrity.py
+          tests/test_postgres_version_immutability.py
+          tests/test_postgres_source_evidence_immutability.py
+          tests/test_postgres_concurrent_freeze.py
+          tests/test_postgres_avf_composite_fk.py
+          tests/test_postgres_avf_composite_fk_rehearsal.py
+          tests/test_postgres_fact_freeze_race.py
+          tests/test_postgres_tenant_bound_fk.py
+          tests/test_postgres_tenant_bound_fk_rehearsal.py
