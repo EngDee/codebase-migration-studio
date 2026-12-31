@@ -16,10 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.services.db_preflight import TENANT_RLS_TABLES
 
-_TENANT_CORE = re.compile(
-    r"organisation_id\s*=\s*current_setting\(\s*'app\.current_org_id'(?:::text)?\s*,\s*true\s*\)",
+# Match tenant GUC in pg_policies.qual / with_check after Postgres normalizes
+# casts (e.g. ::text on the setting name, ::character varying on the RHS).
+_ORG_GUC = re.compile(
+    r"current_setting\(\s*'app\.current_org_id'(?:::text)?\s*,\s*true\s*\)",
     re.IGNORECASE,
 )
+_ORG_COL = re.compile(r"organisation_id", re.IGNORECASE)
 
 
 def _norm_expr(expr: str | None) -> str:
@@ -29,12 +32,25 @@ def _norm_expr(expr: str | None) -> str:
 
 
 def _is_tenant_isolation_expr(expr: str | None) -> bool:
+    """True when expression binds organisation_id to app.current_org_id GUC.
+
+    Accepts PostgreSQL-rewritten forms with casts and AND null/empty guards:
+      organisation_id = current_setting('app.current_org_id', true)
+      (organisation_id)::text = current_setting('app.current_org_id'::text, true)
+      organisation_id = (current_setting(...))::character varying
+        AND current_setting(...) IS NOT NULL AND current_setting(...) <> ''
+    """
     if not expr:
         return False
     n = _norm_expr(expr)
-    if not _TENANT_CORE.search(n):
-        return False
     if n in ("true", "(true)", "true::boolean"):
+        return False
+    if not _ORG_COL.search(n):
+        return False
+    if not _ORG_GUC.search(n):
+        return False
+    # Must equate organisation_id with the GUC (not merely mention both).
+    if "=" not in n and "is not distinct from" not in n:
         return False
     return True
 
@@ -97,7 +113,9 @@ def evaluate_policies(policies: list[dict[str, Any]]) -> dict[str, Any]:
             using = p.get("using_expr")
             wcheck = p.get("with_check_expr")
             if _is_tenant_isolation_expr(using) and (
-                wcheck is None or _is_tenant_isolation_expr(wcheck) or _norm_expr(wcheck) == ""
+                wcheck is None
+                or _is_tenant_isolation_expr(wcheck)
+                or _norm_expr(wcheck) == ""
             ):
                 tenant_ok = True
             if _is_true_expr(using) or _is_true_expr(wcheck):
