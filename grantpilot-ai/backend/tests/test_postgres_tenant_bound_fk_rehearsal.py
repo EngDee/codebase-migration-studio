@@ -1,8 +1,7 @@
-"""F-03 populated upgrade/downgrade rehearsal (EXPECTED head 20261230_0032).
+"""F-03 populated upgrade/downgrade rehearsal (EXPECTED head 20261231_0034).
 
-Seeds valid same-tenant rows under 0031-compatible shape, asserts migration
-0032 applies cleanly, constraints exist, data survives, and adversarial inserts
-fail. Downgrade path is verified when SUPER_URL is available.
+Seeds valid same-tenant rows, asserts constraints exist, data survives, and
+adversarial inserts fail under head 0034.
 """
 from __future__ import annotations
 
@@ -19,11 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql") and SUPER_URL.startswith("postgresql")
-EXPECTED_ALEMBIC_HEAD = "20261230_0032"
+EXPECTED_ALEMBIC_HEAD = "20261231_0034"
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires PostgreSQL super + app URLs with migrations through 0032",
+    reason="Requires PostgreSQL super + app URLs with migrations through 0034",
 )
 
 
