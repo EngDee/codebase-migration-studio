@@ -48,6 +48,15 @@ def _new_lease() -> str:
     return secrets.token_hex(16)
 
 
+def _dialect_name(db: AsyncSession) -> str:
+    try:
+        return db.get_bind().dialect.name
+    except Exception:
+        if db.bind is not None:
+            return db.bind.dialect.name
+        return "sqlite"
+
+
 async def enqueue_document_scan(
     db: AsyncSession,
     *,
@@ -73,7 +82,6 @@ async def enqueue_document_scan(
         )
     ).scalar_one_or_none()
     if existing:
-        # Re-open terminal failed jobs for retry while under max attempts.
         if existing.status == JOB_FAILED and (existing.attempts or 0) < MAX_ATTEMPTS:
             existing.status = JOB_PENDING
             existing.lease_token = None
@@ -120,7 +128,6 @@ async def claim_scan_job(db: AsyncSession, job_id: str) -> DocumentScanJob | Non
         )
     )
     if upd.rowcount != 1:
-        # Mark dead when attempts exhausted and still pending/failed.
         dead = await db.execute(
             update(DocumentScanJob)
             .where(
@@ -230,18 +237,48 @@ async def _complete_with_lease(
 
 
 async def reclaim_stale_scan_jobs(db: AsyncSession) -> int:
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=STALE_PROCESSING_SECONDS)
+    """Mark stale processing jobs failed under their organisation GUC.
+
+    On PostgreSQL, candidate discovery uses SECURITY DEFINER
+    grantpilot_list_stale_scan_jobs (migration 0033) so the worker role
+    does not need USING (true) on document_scan_jobs.
+    """
+    from sqlalchemy import text as sa_text
+
+    dialect = _dialect_name(db)
     now = datetime.now(timezone.utc)
-    rows = (
-        await db.execute(
-            select(DocumentScanJob).where(
-                DocumentScanJob.status == JOB_PROCESSING,
-                DocumentScanJob.leased_at < cutoff,
-            )
-        )
-    ).scalars().all()
     n = 0
-    for job in rows:
+
+    if dialect == "postgresql":
+        rows = (
+            await db.execute(
+                sa_text(
+                    "SELECT job_id, organisation_id "
+                    "FROM grantpilot_list_stale_scan_jobs(:stale, :lim)"
+                ),
+                {"stale": STALE_PROCESSING_SECONDS, "lim": RECOVERY_BATCH},
+            )
+        ).fetchall()
+        candidates = [(str(r[0]), str(r[1])) for r in rows]
+    else:
+        cutoff = now - timedelta(seconds=STALE_PROCESSING_SECONDS)
+        jobs = (
+            await db.execute(
+                select(DocumentScanJob).where(
+                    DocumentScanJob.status == JOB_PROCESSING,
+                    DocumentScanJob.leased_at < cutoff,
+                )
+            )
+        ).scalars().all()
+        candidates = [(str(j.id), str(j.organisation_id)) for j in jobs]
+
+    from app.db import set_tenant_guc
+
+    for job_id, org_id in candidates:
+        await set_tenant_guc(db, org_id)
+        job = await db.get(DocumentScanJob, job_id)
+        if job is None or job.status != JOB_PROCESSING:
+            continue
         lease = job.lease_token
         job.status = JOB_FAILED
         job.last_error = "stale_processing_reclaimed"
@@ -268,6 +305,26 @@ async def reclaim_stale_scan_jobs(db: AsyncSession) -> int:
 async def list_scan_candidates(
     db: AsyncSession, *, limit: int = RECOVERY_BATCH
 ) -> list[tuple[str, str]]:
+    """Return (job_id, organisation_id) for claimable scan jobs.
+
+    PostgreSQL path uses SECURITY DEFINER discovery (no USING true required).
+    SQLite / non-Postgres keeps the direct ORM query for unit tests.
+    """
+    from sqlalchemy import text as sa_text
+
+    dialect = _dialect_name(db)
+    if dialect == "postgresql":
+        rows = (
+            await db.execute(
+                sa_text(
+                    "SELECT job_id, organisation_id "
+                    "FROM grantpilot_list_claimable_scan_jobs(:lim)"
+                ),
+                {"lim": limit},
+            )
+        ).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
     result = await db.execute(
         select(DocumentScanJob.id, DocumentScanJob.organisation_id)
         .where(DocumentScanJob.status.in_([JOB_PENDING, JOB_FAILED]))
@@ -391,7 +448,6 @@ async def process_scan_job(
             "job_id": job_id,
         }
 
-    # Re-check lease before applying trust (stale worker must not win).
     await db.refresh(job)
     if job.status != JOB_PROCESSING or job.lease_token != lease:
         return {
@@ -402,7 +458,6 @@ async def process_scan_job(
         }
 
     engine = scanner or get_scanner()
-    # Resource limits never map to clean.
     verdict = guarded_scan_bytes(
         data, content_hash=job.content_hash, scanner=engine
     )
@@ -464,7 +519,6 @@ async def process_scan_job(
             "attempt": attempt_number,
         }
 
-    # Fail-closed: unavailable / error / timeout / resource limit → failed, doc stays pending.
     doc.scan_status = SCAN_PENDING
     ok = await _complete_with_lease(
         db,
