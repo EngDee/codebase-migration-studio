@@ -5,6 +5,11 @@ tenant-isolation contract for the 15 TENANT_RLS_TABLES plus audit_events
 and the deliberate worker_outbox_dispatch exception.
 
 Does not require FORCE RLS for non-owning runtime roles.
+
+Residual (documented): matcher is structural, not a full SQL semantic analyser.
+It rejects pure true, OR-true broadening, missing GUC/column, and non-equality
+co-mentions. Complex multi-policy OR combinations are flagged when any policy
+is unrestricted true (except the documented outbox exception).
 """
 from __future__ import annotations
 
@@ -34,23 +39,36 @@ def _norm_expr(expr: str | None) -> str:
 def _is_tenant_isolation_expr(expr: str | None) -> bool:
     """True when expression binds organisation_id to app.current_org_id GUC.
 
-    Accepts PostgreSQL-rewritten forms with casts and AND null/empty guards:
-      organisation_id = current_setting('app.current_org_id', true)
-      (organisation_id)::text = current_setting('app.current_org_id'::text, true)
-      organisation_id = (current_setting(...))::character varying
-        AND current_setting(...) IS NOT NULL AND current_setting(...) <> ''
+    Accepts PostgreSQL-rewritten forms with casts and AND null/empty guards.
+    Fail closed on OR-true broadening and on mere co-mention without equality.
     """
     if not expr:
         return False
     n = _norm_expr(expr)
     if n in ("true", "(true)", "true::boolean"):
         return False
+    # Single-policy OR true / OR (true) makes the policy unrestricted.
+    if re.search(r"\bor\s+\(?\s*true\s*\)?", n):
+        return False
     if not _ORG_COL.search(n):
         return False
     if not _ORG_GUC.search(n):
         return False
-    # Must equate organisation_id with the GUC (not merely mention both).
-    if "=" not in n and "is not distinct from" not in n:
+    # Require equality (either direction) between organisation_id and GUC fragment.
+    # Structural only — not a full SQL parser (documented residual).
+    eq_forward = re.search(
+        r"organisation_id\s*(?:::\w+)?\s*=\s*\(?\s*current_setting\s*\(",
+        n,
+    )
+    eq_reverse = re.search(
+        r"current_setting\s*\([^)]*app\.current_org_id[^)]*\)\s*\)?\s*(?:::\w+)?\s*=\s*\(?\s*organisation_id",
+        n,
+    )
+    is_not_distinct = re.search(
+        r"organisation_id[^\n]{0,80}is\s+not\s+distinct\s+from[^\n]{0,80}current_setting\s*\(",
+        n,
+    )
+    if not (eq_forward or eq_reverse or is_not_distinct):
         return False
     return True
 
