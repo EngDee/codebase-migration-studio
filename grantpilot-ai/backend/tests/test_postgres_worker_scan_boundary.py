@@ -80,7 +80,7 @@ async def test_definer_lists_claimable_jobs_without_guc(super_engine, worker_eng
     async with _factory(worker_engine)() as w:
         rows = (
             await w.execute(
-                text("SELECT job_id, organisation_id FROM grantpilot_list_claimable_scan_jobs(50)")
+                text("SELECT job_id, organisation_id FROM grantpilot_list_claimable_scan_jobs(50, 5)")
             )
         ).fetchall()
         found = {str(r[0]): str(r[1]) for r in rows}
