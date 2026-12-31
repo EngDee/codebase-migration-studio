@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, text
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = SUPER_URL.startswith("postgresql")
 
-EXPECTED_HEAD = "20261231_0034"
+EXPECTED_HEAD = "20261231_0035"
 EXPECTED_FK_NAMES = (
     "fk_post_submission_incidents_app_org",
     "fk_post_submission_incidents_doc_org",
@@ -56,15 +56,19 @@ async def test_f03_constraints_and_index_present_at_head():
             assert _constraint_exists(conn, name), f"missing {name}"
         assert _constraint_exists(conn, EXPECTED_UQ), f"missing {EXPECTED_UQ}"
         assert _index_exists(conn, EXPECTED_VERSION_INDEX), f"missing {EXPECTED_VERSION_INDEX}"
-        for fn in ("grantpilot_list_claimable_scan_jobs", "grantpilot_list_stale_scan_jobs"):
+        for fn, args in (
+            ("grantpilot_list_claimable_scan_jobs", "integer, integer"),
+            ("grantpilot_list_stale_scan_jobs", "integer, integer"),
+        ):
             row = conn.execute(
                 text(
                     "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-                    "WHERE n.nspname = 'public' AND p.proname = :fn"
+                    "WHERE n.nspname = 'public' AND p.proname = :fn "
+                    "AND pg_get_function_identity_arguments(p.oid) = :args"
                 ),
-                {"fn": fn},
+                {"fn": fn, "args": args},
             ).fetchone()
-            assert row, f"missing function {fn}"
+            assert row, f"missing function {fn}({args})"
     eng.dispose()
 
 
