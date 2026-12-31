@@ -1,6 +1,6 @@
-"""F-03: tenant-bound composite FK adversarial tests (migration 20261230_0032).
+"""F-03: tenant-bound composite FK adversarial tests (migration 20261231_0034).
 
-Requires PostgreSQL with migrations through current head (20261230_0032).
+Requires PostgreSQL with migrations through current head (20261231_0034).
 Uses GRANTPILOT_RLS_DATABASE_URL (app role) and optional GRANTPILOT_DATABASE_URL
 (superuser) for catalog checks.
 """
@@ -21,7 +21,7 @@ SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 WORKER_URL = os.getenv("GRANTPILOT_WORKER_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql")
 
-EXPECTED_ALEMBIC_HEAD = "20261230_0032"
+EXPECTED_ALEMBIC_HEAD = "20261231_0034"
 EXPECTED_CONSTRAINTS = (
     "fk_post_submission_incidents_app_org",
     "fk_post_submission_incidents_doc_org",
@@ -32,7 +32,7 @@ EXPECTED_CONSTRAINTS = (
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0032)",
+    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0034)",
 )
 
 
@@ -328,8 +328,8 @@ async def test_cross_tenant_scan_job_rejected(super_engine, app_engine):
 
 
 @pytest.mark.asyncio
-async def test_superuser_cannot_bypass_composite_fk(super_engine):
-    """Even table-owner/superuser paths must obey permanent composite FKs."""
+async def test_composite_fk_enforced_for_table_owner_role(super_engine):
+    """Composite FKs are permanent DB constraints; table-owner connections still cannot insert cross-tenant references."""
     org_a, org_b = str(uuid.uuid4()), str(uuid.uuid4())
     factory = _factory(super_engine)
     async with factory() as session:
