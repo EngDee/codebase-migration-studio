@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -42,6 +42,22 @@ class PostSubmissionIncident(Base):
                 "application_versions.organisation_id",
             ],
             name="fk_post_submission_incidents_version_app_org",
+        ),
+        Index(
+            "ix_post_submission_incidents_app_org",
+            "application_id",
+            "organisation_id",
+        ),
+        Index(
+            "ix_post_submission_incidents_doc_org",
+            "document_id",
+            "organisation_id",
+        ),
+        Index(
+            "ix_post_submission_incidents_version_app_org",
+            "application_version_id",
+            "application_id",
+            "organisation_id",
         ),
     )
 
