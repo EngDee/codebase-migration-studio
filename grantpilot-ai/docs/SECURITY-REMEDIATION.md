@@ -40,10 +40,30 @@ Deleting `.env` from disk is **not** evidence of rotation. See `CREDENTIAL_ROTAT
 - Connection to any live CCAK infrastructure.
 - Operational proof of credential rotation or backup restore.
 
-## P0-2026-12-31 — Worker & RLS assurance (in progress)
+## P0-2027-01-01 — Worker & RLS assurance (CI-accepted on branch)
 
-- Migration `20261231_0033` defines SECURITY DEFINER discovery functions for scan jobs; PUBLIC execute revoked; worker EXECUTE conditional.
-- Corrective migration `20261231_0034` adds `ix_post_submission_incidents_version_app_org` and verifies unique constraint definition without rewriting applied 0032.
-- Worker service uses definer functions on PostgreSQL for claimable/stale discovery; lease-token fencing and atomic claim preserved.
-- CI must not install `worker_scan_* USING (true)` policies; outbox exception remains documented only.
-- P0 acceptance requires exact-SHA PostgreSQL/RLS CI green and independent review — not syntax alone.
+**Acceptance SHA:** `1671d49f960647b4f52fd5b64793cb6e4ca341df`  
+**Canonical service module:** `grantpilot-ai/backend/app/services/document_scan_jobs.py`  
+**Content SHA-256:** `0b8bbc9b7489de1cb1ee059d0043bfb3263eba5931b815b3a173f59a939ee0f4` (plain Python source; loader/payload transport removed)
+
+### Migrations
+
+- `20261231_0033` — SECURITY DEFINER discovery functions for scan jobs; `search_path` fixed; PUBLIC execute revoked.
+- `20261231_0034` — F-03 index/constraint verify (does not rewrite applied 0032).
+- `20261231_0035` — claimable discovery parameterized as `grantpilot_list_claimable_scan_jobs(p_limit, p_max_attempts)`; explicit REVOKE from PUBLIC/`grantpilot_app`; GRANT EXECUTE only to `grantpilot_worker` when the role exists. Alembic head is **`20261231_0035`**.
+
+### Worker boundary
+
+- Service uses two-argument claimable discovery and passes `MAX_ATTEMPTS` so discovery and claim paths share the same limit.
+- No `worker_scan_* USING (true)` policies in CI; outbox exception remains documented only.
+- Worker row SELECT/UPDATE remain GUC-scoped (fail-closed without / with wrong `app.current_org_id`).
+
+### Exact-SHA evidence
+
+| Check | Result |
+|-------|--------|
+| GrantPilot Postgres RLS | **success** — [run 53142882513](https://github.com/EngDee/codebase-migration-studio/actions/runs/53142882513) on `1671d49` |
+| Suite includes | RLS, worker role/lifecycle, inventory, adversarial matcher, F-03 proof, P0 final assurance (R1/R2/R4), AVF, tenant-bound FK, immutability |
+| Populated rehearsal | 0022 seed → upgrade through head **0035** (workflow step success) |
+
+This is **CI/Postgres evidence on the feature branch**, not production deployment proof and not a merge to `main`.
