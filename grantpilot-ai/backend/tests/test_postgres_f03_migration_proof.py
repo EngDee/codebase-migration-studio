@@ -56,19 +56,21 @@ async def test_f03_constraints_and_index_present_at_head():
             assert _constraint_exists(conn, name), f"missing {name}"
         assert _constraint_exists(conn, EXPECTED_UQ), f"missing {EXPECTED_UQ}"
         assert _index_exists(conn, EXPECTED_VERSION_INDEX), f"missing {EXPECTED_VERSION_INDEX}"
-        for fn, args in (
-            ("grantpilot_list_claimable_scan_jobs", "integer, integer"),
-            ("grantpilot_list_stale_scan_jobs", "integer, integer"),
+        # RETURNS TABLE functions include OUT columns in identity-args text;
+        # resolve by to_regprocedure on the two IN integer parameters only.
+        for reg in (
+            "grantpilot_list_claimable_scan_jobs(integer,integer)",
+            "grantpilot_list_stale_scan_jobs(integer,integer)",
         ):
             row = conn.execute(
                 text(
-                    "SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-                    "WHERE n.nspname = 'public' AND p.proname = :fn "
-                    "AND pg_get_function_identity_arguments(p.oid) = :args"
+                    "SELECT p.prosecdef "
+                    "FROM pg_proc p WHERE p.oid = to_regprocedure(:reg)"
                 ),
-                {"fn": fn, "args": args},
+                {"reg": reg},
             ).fetchone()
-            assert row, f"missing function {fn}({args})"
+            assert row is not None, f"missing function {reg}"
+            assert row[0] is True, f"not SECURITY DEFINER: {reg}"
     eng.dispose()
 
 
