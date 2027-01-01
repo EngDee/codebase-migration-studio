@@ -1,4 +1,4 @@
-"""F-03 populated upgrade/downgrade rehearsal (EXPECTED head 20261231_0034).
+"""F-03 populated upgrade/downgrade rehearsal (EXPECTED head 20261231_0035).
 
 Seeds valid same-tenant rows, asserts constraints exist, data survives, and
 adversarial inserts fail under head 0034.
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql") and SUPER_URL.startswith("postgresql")
-EXPECTED_ALEMBIC_HEAD = "20261231_0034"
+EXPECTED_ALEMBIC_HEAD = "20261231_0035"
 
 pytestmark = pytest.mark.skipif(
     not READY,

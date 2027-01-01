@@ -57,7 +57,7 @@ def _is_tenant_isolation_expr(expr: str | None) -> bool:
     # Require equality (either direction) between organisation_id and GUC fragment.
     # Structural only — not a full SQL parser (documented residual).
     eq_forward = re.search(
-        r"organisation_id\s*(?:::\w+)?\s*=\s*\(?\s*current_setting\s*\(",
+        r"\(?\s*organisation_id\s*\)?\s*(?:::[a-z0-9_ ]+)?\s*=\s*\(?\s*current_setting\s*\(",
         n,
     )
     eq_reverse = re.search(

@@ -109,7 +109,7 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT version_num FROM alembic_version")
               rev = cur.fetchone()[0]
-              assert rev == "20261231_0034", rev
+              assert rev == "20261231_0035", rev
               for name in (
                   "uq_document_facts_id_doc_org",
                   "ck_avf_fact_provenance_nullability",
@@ -159,7 +159,7 @@ jobs:
               assert cur.fetchone()[0] == "R-POP"
               cur.execute("SELECT fact_value FROM application_version_facts WHERE id = %s", (avf,))
               assert cur.fetchone()[0] == "R-POP"
-              print("populated migration rehearsal OK: revision=20261231_0034 + lease_token + definer fns")
+              print("populated migration rehearsal OK: revision=20261231_0035 + lease_token + definer fns")
           conn.close()
           PY
       - name: Grant table privileges to app and worker roles
@@ -198,7 +198,11 @@ jobs:
               # Remove any CI-only unrestricted scan policies.
               cur.execute("DROP POLICY IF EXISTS worker_scan_jobs ON document_scan_jobs")
               cur.execute("DROP POLICY IF EXISTS worker_scan_attempts ON document_scan_attempts")
-              cur.execute("GRANT EXECUTE ON FUNCTION grantpilot_list_claimable_scan_jobs(integer) TO grantpilot_worker")
+              cur.execute("REVOKE ALL ON FUNCTION grantpilot_list_claimable_scan_jobs(integer, integer) FROM PUBLIC")
+              cur.execute("REVOKE ALL ON FUNCTION grantpilot_list_stale_scan_jobs(integer, integer) FROM PUBLIC")
+              cur.execute("REVOKE ALL ON FUNCTION grantpilot_list_claimable_scan_jobs(integer, integer) FROM grantpilot_app")
+              cur.execute("REVOKE ALL ON FUNCTION grantpilot_list_stale_scan_jobs(integer, integer) FROM grantpilot_app")
+              cur.execute("GRANT EXECUTE ON FUNCTION grantpilot_list_claimable_scan_jobs(integer, integer) TO grantpilot_worker")
               cur.execute("GRANT EXECUTE ON FUNCTION grantpilot_list_stale_scan_jobs(integer, integer) TO grantpilot_worker")
           conn.close()
           print("grants ready (no worker_scan USING true)")
@@ -222,3 +226,5 @@ jobs:
           tests/test_postgres_rls_policy_inventory.py
           tests/test_postgres_f03_migration_proof.py
           tests/test_postgres_worker_scan_boundary.py
+          tests/test_postgres_p0_final_assurance.py
+          tests/test_rls_policy_inventory_adversarial.py
