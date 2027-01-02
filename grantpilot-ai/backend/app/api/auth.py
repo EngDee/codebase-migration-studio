@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import select
 
 from app.config import get_settings
+from app.db import set_tenant_guc, set_user_guc
 from app.deps import CurrentContext, DbSession, write_audit
 from app.models import Membership, Organisation, User
 from app.schemas import (
@@ -76,6 +77,8 @@ async def register(body: RegisterRequest, request: Request, response: Response, 
     db.add(org)
     db.add(user)
     await db.flush()
+    # memberships INSERT requires app.current_org_id under FORCE RLS
+    await set_tenant_guc(db, org.id)
     db.add(Membership(user_id=user.id, organisation_id=org.id, role="founder", status="active"))
     issued = await create_session(db, user_id=user.id, organisation_id=org.id)
     await write_audit(db, "auth.register", org.id, user.id)
@@ -99,6 +102,9 @@ async def login(body: LoginRequest, request: Request, response: Response, db: Db
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account suspended")
+
+    # Cross-org membership list before org context exists: user GUC SELECT policy
+    await set_user_guc(db, user.id)
 
     mem_r = await db.execute(
         select(Membership, Organisation)
@@ -125,6 +131,7 @@ async def login(body: LoginRequest, request: Request, response: Response, db: Db
             ],
         }
 
+    await set_tenant_guc(db, membership.organisation_id)
     issued = await create_session(db, user_id=user.id, organisation_id=membership.organisation_id)
     await write_audit(db, "auth.login", membership.organisation_id, user.id)
     await db.commit()
@@ -209,6 +216,8 @@ async def switch_organisation(
     ctx: CurrentContext,
     db: DbSession,
 ):
+    # Target membership may be outside current org GUC; allow via user GUC SELECT policy
+    await set_user_guc(db, ctx["user_id"])
     mem_r = await db.execute(
         select(Membership).where(
             Membership.user_id == ctx["user_id"],
@@ -229,6 +238,7 @@ async def switch_organisation(
         issued = await rotate_session(db, old=vs.session, organisation_id=body.organisation_id)
     except SessionRotationError:
         raise HTTPException(status_code=401, detail="Session no longer valid for rotation")
+    await set_tenant_guc(db, body.organisation_id)
     await write_audit(db, "auth.switch_org", body.organisation_id, ctx["user_id"])
     await db.commit()
     _set_session_cookie(response, issued.raw_token, _session_max_age())
