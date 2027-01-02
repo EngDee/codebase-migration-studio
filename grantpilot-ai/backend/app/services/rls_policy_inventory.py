@@ -10,6 +10,9 @@ Residual (documented): matcher is structural, not a full SQL semantic analyser.
 It rejects pure true, OR-true broadening, missing GUC/column, and non-equality
 co-mentions. Complex multi-policy OR combinations are flagged when any policy
 is unrestricted true (except the documented outbox exception).
+
+memberships (0036): SELECT may use organisation_id = org GUC OR user_id = user GUC;
+write policies remain organisation_id = org GUC only (nullif-wrapped forms accepted).
 """
 from __future__ import annotations
 
@@ -39,8 +42,9 @@ def _norm_expr(expr: str | None) -> str:
 def _is_tenant_isolation_expr(expr: str | None) -> bool:
     """True when expression binds organisation_id to app.current_org_id GUC.
 
-    Accepts PostgreSQL-rewritten forms with casts and AND null/empty guards.
-    Fail closed on OR-true broadening and on mere co-mention without equality.
+    Accepts PostgreSQL-rewritten forms with casts, nullif(..., '') wrappers,
+    and AND null/empty guards. Fail closed on OR-true broadening and on mere
+    co-mention without equality.
     """
     if not expr:
         return False
@@ -54,18 +58,19 @@ def _is_tenant_isolation_expr(expr: str | None) -> bool:
         return False
     if not _ORG_GUC.search(n):
         return False
-    # Require equality (either direction) between organisation_id and GUC fragment.
-    # Structural only — not a full SQL parser (documented residual).
+    # Equality (either direction), optional nullif wrapper on the GUC side.
     eq_forward = re.search(
-        r"\(?\s*organisation_id\s*\)?\s*(?:::[a-z0-9_ ]+)?\s*=\s*\(?\s*current_setting\s*\(",
+        r"\(?\s*organisation_id\s*\)?\s*(?:::[a-z0-9_ ]+)?\s*=\s*"
+        r"(?:nullif\s*\(\s*)?\(?\s*current_setting\s*\(",
         n,
     )
     eq_reverse = re.search(
-        r"current_setting\s*\([^)]*app\.current_org_id[^)]*\)\s*\)?\s*(?:::\w+)?\s*=\s*\(?\s*organisation_id",
+        r"(?:nullif\s*\(\s*)?current_setting\s*\([^)]*app\.current_org_id[^)]*\)\s*\)?"
+        r"(?:\s*,\s*''\s*\))?\s*(?:::\w+)?\s*=\s*\(?\s*organisation_id",
         n,
     )
     is_not_distinct = re.search(
-        r"organisation_id[^\n]{0,80}is\s+not\s+distinct\s+from[^\n]{0,80}current_setting\s*\(",
+        r"organisation_id[^\n]{0,80}is\s+not\s+distinct\s+from[^\n]{0,120}current_setting\s*\(",
         n,
     )
     if not (eq_forward or eq_reverse or is_not_distinct):
@@ -130,13 +135,19 @@ def evaluate_policies(policies: list[dict[str, Any]]) -> dict[str, Any]:
             name = p.get("policyname") or ""
             using = p.get("using_expr")
             wcheck = p.get("with_check_expr")
-            if _is_tenant_isolation_expr(using) and (
-                wcheck is None
-                or _is_tenant_isolation_expr(wcheck)
-                or _norm_expr(wcheck) == ""
-            ):
-                tenant_ok = True
-            if _is_true_expr(using) or _is_true_expr(wcheck):
+            # USING and/or WITH CHECK may carry the org GUC binding (INSERT is
+            # WITH CHECK only).
+            if _is_tenant_isolation_expr(using) or _is_tenant_isolation_expr(wcheck):
+                # If both present, neither may be unrestricted true (except allowlist).
+                if _is_true_expr(using) or _is_true_expr(wcheck):
+                    key = (table, name)
+                    if key not in ALLOWED_USING_TRUE:
+                        unexpected_permissive.append(
+                            f"{table}.{name}: USING/WITH CHECK is unrestricted (true)"
+                        )
+                else:
+                    tenant_ok = True
+            elif _is_true_expr(using) or _is_true_expr(wcheck):
                 key = (table, name)
                 if key not in ALLOWED_USING_TRUE:
                     unexpected_permissive.append(

@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from tests.auth_helpers import TRUSTED_ORIGIN, csrf_headers, login_session, register_session
+from tests.auth_helpers import csrf_headers, login_session, register_session
 
 APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
@@ -32,38 +32,24 @@ def _factory(engine):
     return async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
-async def _set_org(session: AsyncSession, org_id: str) -> None:
+async def _set_org(session: AsyncSession, org_id: str, *, local: bool = False) -> None:
+    # Session-level (local=False) so GUC survives rollback within the same connection.
     await session.execute(
-        text("SELECT set_config('app.current_org_id', :org, true)"),
-        {"org": org_id},
+        text("SELECT set_config('app.current_org_id', :org, :local)"),
+        {"org": org_id, "local": local},
     )
 
 
-async def _set_user(session: AsyncSession, user_id: str) -> None:
+async def _set_user(session: AsyncSession, user_id: str, *, local: bool = False) -> None:
     await session.execute(
-        text("SELECT set_config('app.current_user_id', :uid, true)"),
-        {"uid": user_id},
+        text("SELECT set_config('app.current_user_id', :uid, :local)"),
+        {"uid": user_id, "local": local},
     )
 
 
 async def _clear_gucs(session: AsyncSession) -> None:
-    await session.execute(text("SELECT set_config('app.current_org_id', '', true)"))
-    await session.execute(text("SELECT set_config('app.current_user_id', '', true)"))
-
-
-def _pg_sqlstate(exc: BaseException) -> str | None:
-    seen: list[BaseException] = [exc]
-    orig = getattr(exc, "orig", None)
-    if orig is not None and orig is not exc:
-        seen.append(orig)
-    cause = getattr(exc, "__cause__", None)
-    if cause is not None and cause not in seen:
-        seen.append(cause)
-    for e in seen:
-        code = getattr(e, "sqlstate", None) or getattr(e, "pgcode", None)
-        if code:
-            return str(code)
-    return None
+    await session.execute(text("SELECT set_config('app.current_org_id', '', false)"))
+    await session.execute(text("SELECT set_config('app.current_user_id', '', false)"))
 
 
 @pytest_asyncio.fixture
@@ -211,6 +197,7 @@ async def test_membership_write_requires_org_guc(super_engine, app_engine):
             await session.commit()
         await session.rollback()
 
+        # Org GUC for org_a is required for insert; wrong org still denied.
         await _set_org(session, org_a)
         with pytest.raises((ProgrammingError, DBAPIError)):
             await session.execute(
@@ -223,6 +210,8 @@ async def test_membership_write_requires_org_guc(super_engine, app_engine):
             await session.commit()
         await session.rollback()
 
+        # Re-apply org GUC after rollback (transaction-local state is gone).
+        await _set_org(session, org_a)
         mid = str(uuid.uuid4())
         await session.execute(
             text(
@@ -255,7 +244,8 @@ async def test_http_auth_lifecycle_under_app_role(super_engine, app_engine):
 
     app.dependency_overrides[get_db] = _override_get_db
     try:
-        transport = ASGITransport(app=app, lifespan="off")
+        # httpx ASGITransport: do not pass lifespan= (unsupported on installed httpx).
+        transport = ASGITransport(app=app)
         email = f"life-{uuid.uuid4().hex[:10]}@example.com"
         password = "password123"
 
@@ -272,7 +262,6 @@ async def test_http_auth_lifecycle_under_app_role(super_engine, app_engine):
             assert me.json()["organisation_id"] == org_a
             assert me.json()["user_id"] == user_id
 
-        # Second client: login without prior cookies
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             logged = await login_session(client, email=email, password=password)
             assert logged["organisation_id"] == org_a
@@ -280,7 +269,6 @@ async def test_http_auth_lifecycle_under_app_role(super_engine, app_engine):
             assert me2.status_code == 200, me2.text
             assert me2.json()["organisation_id"] == org_a
 
-            # Seed second active membership via superuser (bypass RLS)
             org_b = str(uuid.uuid4())
             super_f = _factory(super_engine)
             async with super_f() as session:
@@ -295,7 +283,6 @@ async def test_http_auth_lifecycle_under_app_role(super_engine, app_engine):
                     ),
                     {"id": str(uuid.uuid4()), "uid": user_id, "org": org_b},
                 )
-                # Inactive membership for negative switch
                 org_c = str(uuid.uuid4())
                 await session.execute(
                     text("INSERT INTO organisations (id, name) VALUES (:id, :name)"),
@@ -332,7 +319,6 @@ async def test_http_auth_lifecycle_under_app_role(super_engine, app_engine):
             assert me3.status_code == 200, me3.text
             assert me3.json()["organisation_id"] == org_b
 
-            # Revoke active membership for current org → session invalid
             async with super_f() as session:
                 await session.execute(
                     text(

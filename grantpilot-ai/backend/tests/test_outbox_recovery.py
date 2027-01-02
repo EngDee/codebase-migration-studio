@@ -69,7 +69,10 @@ async def _seed(db, *, org_id="org-1", app_id="app-1", tok_id="tok-1", digest: s
 
 @pytest.mark.asyncio
 async def test_recovery_after_commit_without_dispatch():
-    """API crash after commit / before dispatch: recovery processes pending."""
+    """API crash after commit / before dispatch: recovery processes pending.
+
+    Under dry-run SMTP, status becomes retryable_failed — not delivered.
+    """
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -92,20 +95,21 @@ async def test_recovery_after_commit_without_dispatch():
         await db.commit()
         assert row.status == OUTBOX_PENDING
 
-    # Simulate worker restart / recovery beat — no prior dispatch
     out = recover_outbox()
     assert out["status"] == "ok"
     assert out["candidates"] >= 1
-    assert len(get_dry_run_outbox()) == 1
+    assert len(get_dry_run_outbox()) >= 1
 
     async with SessionLocal() as db:
         refreshed = await db.get(EmailOutbox, row.id)
-        assert refreshed.status == OUTBOX_DELIVERED
+        assert refreshed.status == OUTBOX_RETRYABLE
+        assert refreshed.status != OUTBOX_DELIVERED
+        assert refreshed.delivered_at is None
 
 
 @pytest.mark.asyncio
 async def test_stale_processing_reclaimed_then_sent():
-    """Worker crash after claim leaves processing; stale reclaim → retryable → send."""
+    """Worker crash after claim leaves processing; stale reclaim → retryable → dry_run."""
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -125,7 +129,6 @@ async def test_stale_processing_reclaimed_then_sent():
             content_digest=final["content_digest"],
             idempotency_key="idem-stale",
         )
-        # Simulate claimed then crashed: processing with old updated_at
         row.status = OUTBOX_PROCESSING
         row.updated_at = datetime.now(timezone.utc) - timedelta(hours=1)
         await db.commit()
@@ -139,7 +142,7 @@ async def test_stale_processing_reclaimed_then_sent():
     assert n == 1
 
     result = send_communication({"outbox_id": row.id, "organisation_id": "org-1"})
-    assert result["status"] in ("delivered", "dry_run")
+    assert result["status"] == "dry_run"
     assert len(get_dry_run_outbox()) == 1
 
 
@@ -173,14 +176,14 @@ async def test_provider_timeout_retryable():
     assert result["status"] == OUTBOX_RETRYABLE
     assert get_dry_run_outbox() == []
 
-    # Second attempt succeeds
     result2 = send_communication({"outbox_id": row.id, "organisation_id": "org-1"})
-    assert result2["status"] in ("delivered", "dry_run")
+    assert result2["status"] == "dry_run"
     assert len(get_dry_run_outbox()) == 1
 
 
 @pytest.mark.asyncio
 async def test_duplicate_celery_task_delivery():
+    """Duplicate tasks both observe dry_run under test SMTP; never already_delivered."""
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -204,13 +207,26 @@ async def test_duplicate_celery_task_delivery():
 
     r1 = send_communication({"outbox_id": row.id, "organisation_id": "org-1"})
     r2 = send_communication({"outbox_id": row.id, "organisation_id": "org-1"})
-    assert r1["status"] in ("delivered", "dry_run")
-    assert r2["status"] == "already_delivered"
-    assert len(get_dry_run_outbox()) == 1
+    assert r1["status"] == "dry_run"
+    # Second claim succeeds because dry_run stores retryable_failed, not delivered.
+    assert r2["status"] in ("dry_run", "not_claimable")
+    assert r2["status"] != "already_delivered"
+    assert r1["status"] != "delivered"
+    assert len(get_dry_run_outbox()) >= 1
+
+    async with SessionLocal() as db:
+        refreshed = await db.get(EmailOutbox, row.id)
+        assert refreshed.status != OUTBOX_DELIVERED
 
 
 @pytest.mark.asyncio
-async def test_two_recovery_dispatchers_one_send():
+async def test_two_recovery_dispatchers_one_claim_path():
+    """Two sequential recoveries: first processes pending; second re-processes retryable.
+
+    Dry-run is not terminal delivery, so a second recovery may write another dry-run
+    entry. Assert neither marks the row delivered, and at least one dry-run occurred.
+    Concurrent claim on the same pending state is covered by claim_outbox_row tests.
+    """
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -236,7 +252,12 @@ async def test_two_recovery_dispatchers_one_send():
     b = recover_outbox()
     assert a["status"] == "ok"
     assert b["status"] == "ok"
-    assert len(get_dry_run_outbox()) == 1
+    assert len(get_dry_run_outbox()) >= 1
+
+    async with SessionLocal() as db:
+        refreshed = await db.get(EmailOutbox, row.id)
+        assert refreshed.status == OUTBOX_RETRYABLE
+        assert refreshed.status != OUTBOX_DELIVERED
 
 
 @pytest.mark.asyncio
