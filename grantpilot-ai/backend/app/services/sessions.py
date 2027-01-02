@@ -15,6 +15,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.db import set_tenant_guc
 from app.models import AuthSession, Membership, User
 
 # Throttle idle/activity stamp writes (seconds)
@@ -196,6 +197,9 @@ async def load_valid_session(
     user = await db.get(User, sess.user_id)
     if not user or not user.is_active:
         return None
+
+    # memberships are FORCE RLS'd; set org GUC from the session before the read.
+    await set_tenant_guc(db, sess.organisation_id)
 
     mem_r = await db.execute(
         select(Membership).where(
