@@ -236,10 +236,13 @@ async def process_outbox_row(
     *,
     expected_organisation_id: str | None = None,
 ) -> dict[str, Any]:
-    """Send one outbox row; delivered only after provider accepts.
+    """Send one outbox row; delivered only after provider accepts live recipients.
 
     When expected_organisation_id is set (Celery payload), the row's org must match
     before send — prevents using another org's context.
+
+    dry_run must never be stored as delivered. Fully refused SMTP is permanent.
+    Partial refusal is permanent with explicit detail (no silent overstatement).
     """
     if expected_organisation_id:
         from app.db import set_tenant_guc
@@ -314,19 +317,68 @@ async def process_outbox_row(
         await db.flush()
         return {"status": status, "detail": str(exc), "attempts": row.attempts}
 
-    row.status = OUTBOX_DELIVERED
-    row.message_id = result.message_id
     row.attempts = (row.attempts or 0) + 1
+    row.updated_at = datetime.now(timezone.utc)
+    row.message_id = result.message_id
+
+    # Dry-run is not provider acceptance — leave retryable for a real send path.
+    if result.dry_run:
+        row.status = OUTBOX_RETRYABLE
+        row.last_error = "dry_run_not_provider_accepted"
+        row.delivered_at = None
+        await db.flush()
+        return {
+            "status": "dry_run",
+            "message_id": result.message_id,
+            "outbox_id": row.id,
+            "dry_run": True,
+            "organisation_id": row.organisation_id,
+        }
+
+    accepted = list(result.accepted or [])
+    refused = [a for a in to_addresses if a not in accepted]
+
+    if not accepted:
+        row.status = OUTBOX_PERMANENT
+        row.last_error = f"smtp_all_recipients_refused:{','.join(refused)[:1500]}"
+        row.delivered_at = None
+        await db.flush()
+        return {
+            "status": OUTBOX_PERMANENT,
+            "detail": "smtp_all_recipients_refused",
+            "refused": refused,
+            "outbox_id": row.id,
+        }
+
+    if refused:
+        # Partial acceptance is not full delivery; do not overstate success.
+        row.status = OUTBOX_PERMANENT
+        row.last_error = (
+            f"smtp_partial_refusal:accepted={','.join(accepted)[:700]};"
+            f"refused={','.join(refused)[:700]}"
+        )
+        row.delivered_at = None
+        await db.flush()
+        return {
+            "status": OUTBOX_PERMANENT,
+            "detail": "smtp_partial_refusal",
+            "accepted": accepted,
+            "refused": refused,
+            "outbox_id": row.id,
+        }
+
+    row.status = OUTBOX_DELIVERED
     row.delivered_at = datetime.now(timezone.utc)
     row.updated_at = row.delivered_at
     row.last_error = None
     await db.flush()
     return {
-        "status": "delivered" if not result.dry_run else "dry_run",
+        "status": "delivered",
         "message_id": result.message_id,
         "outbox_id": row.id,
-        "dry_run": result.dry_run,
+        "dry_run": False,
         "organisation_id": row.organisation_id,
+        "accepted": accepted,
     }
 
 
