@@ -73,7 +73,7 @@ jobs:
           conn.close()
           print("roles ready")
           PY
-      - name: Populated migration rehearsal (0022 seed then upgrade head through 0034)
+      - name: Populated migration rehearsal (0022 seed then upgrade head through 0036)
         run: |
           set -euo pipefail
           alembic upgrade 20261220_0022
@@ -109,7 +109,7 @@ jobs:
           with conn.cursor() as cur:
               cur.execute("SELECT version_num FROM alembic_version")
               rev = cur.fetchone()[0]
-              assert rev == "20261231_0035", rev
+              assert rev == "20270102_0036", rev
               for name in (
                   "uq_document_facts_id_doc_org",
                   "ck_avf_fact_provenance_nullability",
@@ -151,6 +151,13 @@ jobs:
               for col in ("scan_status", "scan_result", "scanned_at", "scan_content_hash"):
                   cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name='documents' AND column_name=%s", (col,))
                   assert cur.fetchone(), col
+              # membership auth-bootstrap policies from 0036
+              for pol in ("memberships_select", "memberships_insert", "memberships_update", "memberships_delete"):
+                  cur.execute(
+                      "SELECT 1 FROM pg_policies WHERE tablename='memberships' AND policyname=%s",
+                      (pol,),
+                  )
+                  assert cur.fetchone(), f"missing memberships policy {pol}"
               cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'fact'")
               fact = cur.fetchone()[0]
               cur.execute("SELECT v FROM _ci_mig_rehearsal WHERE k = 'avf'")
@@ -159,7 +166,7 @@ jobs:
               assert cur.fetchone()[0] == "R-POP"
               cur.execute("SELECT fact_value FROM application_version_facts WHERE id = %s", (avf,))
               assert cur.fetchone()[0] == "R-POP"
-              print("populated migration rehearsal OK: revision=20261231_0035 + lease_token + definer fns")
+              print("populated migration rehearsal OK: revision=20270102_0036 + membership policies + lease_token + definer fns")
           conn.close()
           PY
       - name: Grant table privileges to app and worker roles
@@ -207,13 +214,14 @@ jobs:
           conn.close()
           print("grants ready (no worker_scan USING true)")
           PY
-      - name: RLS + worker + auth + audit + version/source-evidence immutability + AVF + races + F-03 tenant-bound FK
+      - name: RLS + worker + auth + audit + version/source-evidence immutability + AVF + races + F-03 tenant-bound FK + membership auth
         run: >-
           pytest -q -rs
           tests/test_postgres_rls.py
           tests/test_postgres_worker_role.py
           tests/test_postgres_worker_lifecycle.py
           tests/test_postgres_auth_sessions.py
+          tests/test_postgres_membership_auth_rls.py
           tests/test_postgres_audit_integrity.py
           tests/test_postgres_version_immutability.py
           tests/test_postgres_source_evidence_immutability.py
