@@ -84,22 +84,41 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
+def _is_postgresql(session: AsyncSession) -> bool:
+    if session.bind is not None and session.bind.dialect.name != "postgresql":
+        return False
+    try:
+        dialect = session.get_bind().dialect.name
+    except Exception:
+        dialect = engine.dialect.name
+    return dialect == "postgresql"
+
+
 async def set_tenant_guc(session: AsyncSession, organisation_id: str) -> None:
     """Set transaction-local GUC used by Postgres RLS policies.
 
     No-op on non-Postgres (e.g. SQLite tests).
     """
-    if session.bind is not None and session.bind.dialect.name != "postgresql":
-        return
-    try:
-        dialect = session.get_bind().dialect.name
-    except Exception:
-        dialect = engine.dialect.name
-    if dialect != "postgresql":
+    if not _is_postgresql(session):
         return
     await session.execute(
         text("SELECT set_config('app.current_org_id', :org_id, true)"),
         {"org_id": organisation_id},
+    )
+
+
+async def set_user_guc(session: AsyncSession, user_id: str) -> None:
+    """Set transaction-local user GUC for membership SELECT during auth bootstrap.
+
+    Used so login can list a user's memberships before an organisation context
+    exists. Write policies on memberships still require app.current_org_id.
+    No-op on non-Postgres.
+    """
+    if not _is_postgresql(session):
+        return
+    await session.execute(
+        text("SELECT set_config('app.current_user_id', :user_id, true)"),
+        {"user_id": user_id},
     )
 
 
