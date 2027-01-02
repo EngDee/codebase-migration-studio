@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 
 from app.config import get_settings, reload_settings
 from app.db import Base, SessionLocal, engine, init_db
@@ -36,7 +37,6 @@ from app import storage as storage_service
 def _redis_reachable(url: str) -> bool:
     """Best-effort TCP check for redis://host:port/..."""
     try:
-        # redis://[:password@]host:port/db
         rest = url.split("://", 1)[-1]
         hostport = rest.split("@")[-1].split("/")[0]
         if ":" in hostport:
@@ -189,30 +189,25 @@ async def test_document_scan_task_published_consumed_and_executed(
         text=True,
     )
     try:
-        # Allow worker to register with broker.
         time.sleep(3)
         assert worker.poll() is None, (
             f"Celery worker exited early: {(worker.stdout.read() if worker.stdout else '')[:2000]}"
         )
 
-        # Import after env is set so celery_app picks up Redis URL.
         from app.workers import celery_app, process_document_scan
 
-        # Prove routing: task is bound to document_scan queue.
         route = (celery_app.conf.task_routes or {}).get("app.workers.process_document_scan")
         assert route is not None, "process_document_scan must be routed"
         assert route.get("queue") == "document_scan", route
 
-        # Publish via broker — not .apply() / not inline helper.
         async_result = process_document_scan.delay(
             {"job_id": job_id, "organisation_id": org_id}
         )
         assert async_result.id, "Celery did not assign a task id (broker publish failed)"
 
-        # Block until worker executes (timeout proves we are not eager-inline-only).
         task_result = async_result.get(timeout=60)
         assert isinstance(task_result, dict), task_result
-        # unavailable scanner → fail-closed JOB_FAILED; still proves execution.
+        # unavailable scanner → fail-closed JOB_FAILED; still proves worker execution.
         assert task_result.get("status") in (
             JOB_FAILED,
             "failed",
@@ -230,9 +225,9 @@ async def test_document_scan_task_published_consumed_and_executed(
             assert job.status in (JOB_FAILED, "completed"), job.status
             attempts = (
                 await db.execute(
-                    __import__("sqlalchemy", fromlist=["select"]).select(
-                        DocumentScanAttempt
-                    ).where(DocumentScanAttempt.job_id == job_id)
+                    select(DocumentScanAttempt).where(
+                        DocumentScanAttempt.job_id == job_id
+                    )
                 )
             ).scalars().all()
             assert len(attempts) >= 1, "no scan attempt row — claim never ran"
