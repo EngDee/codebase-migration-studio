@@ -22,7 +22,7 @@ READY = (
     and WORKER_URL.startswith("postgresql")
 )
 
-EXPECTED_HEAD = "20261231_0035"
+EXPECTED_HEAD = "20270102_0036"
 
 pytestmark = pytest.mark.skipif(
     not READY,
@@ -94,7 +94,7 @@ async def _cleanup(session, org_id, job_ids, doc_ids):
 
 
 @pytest.mark.asyncio
-async def test_r1_head_is_0035(super_engine):
+async def test_r1_head_is_0036(super_engine):
     async with _factory(super_engine)() as s:
         rev = (await s.execute(text("SELECT version_num FROM alembic_version"))).scalar()
         assert rev == EXPECTED_HEAD, rev
@@ -241,7 +241,7 @@ async def test_r4_worker_select_update_without_guc(super_engine, worker_engine):
             len(
                 (
                     await w.execute(
-                        text("SELECT id FROM document_scan_jobs WHERE id = :id"), {"id": job}
+                        text("SELECT id FROM document_scan_jobs WHERE id = :id"), {"id": job})
                     )
                 ).fetchall()
             )
