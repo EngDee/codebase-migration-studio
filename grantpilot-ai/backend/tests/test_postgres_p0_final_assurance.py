@@ -237,16 +237,13 @@ async def test_r4_worker_select_update_without_guc(super_engine, worker_engine):
         assert upd2.rowcount == 0
         await w.rollback()
         await w.execute(text("SELECT set_config('app.current_org_id', :org, true)"), {"org": org})
-        assert (
-            len(
-                (
-                    await w.execute(
-                        text("SELECT id FROM document_scan_jobs WHERE id = :id"), {"id": job})
-                    )
-                ).fetchall()
+        rows = (
+            await w.execute(
+                text("SELECT id FROM document_scan_jobs WHERE id = :id"),
+                {"id": job},
             )
-            == 1
-        )
+        ).fetchall()
+        assert len(rows) == 1
         upd3 = await w.execute(
             text("UPDATE document_scan_jobs SET last_error = 'scoped' WHERE id = :id"), {"id": job}
         )
