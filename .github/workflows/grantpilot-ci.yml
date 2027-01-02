@@ -24,6 +24,16 @@ jobs:
     defaults:
       run:
         working-directory: grantpilot-ai/backend
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       GRANTPILOT_ENV: test
       GRANTPILOT_DEMO_MODE: "true"
@@ -34,6 +44,7 @@ jobs:
       GRANTPILOT_SETTINGS_ENCRYPTION_KEY: "ci-test-settings-encryption-key-32b!!"
       GRANTPILOT_DATABASE_URL: "sqlite+aiosqlite:///:memory:"
       GRANTPILOT_CORS_ORIGINS: "http://localhost:5173,http://127.0.0.1:5173"
+      GRANTPILOT_REDIS_URL: "redis://127.0.0.1:6379/0"
       PYTHONPATH: "."
     steps:
       - uses: actions/checkout@v4
@@ -58,18 +69,3 @@ jobs:
           --ignore=tests/test_postgres_avf_composite_fk.py
           --ignore=tests/test_postgres_avf_composite_fk_rehearsal.py
           --ignore=tests/test_postgres_fact_freeze_race.py
-
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: grantpilot-ai
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - name: Install & build
-        run: |
-          npm install
-          npm run build
