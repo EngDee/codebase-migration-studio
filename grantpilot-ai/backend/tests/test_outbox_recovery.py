@@ -9,6 +9,7 @@ from app.db import Base, SessionLocal, engine, init_db
 from app.models import Application, ApprovalToken, EmailOutbox, FundingOpportunity, Organisation
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
 from app.services.outbox import (
+    DRY_RUN_LAST_ERROR,
     OUTBOX_DELIVERED,
     OUTBOX_PENDING,
     OUTBOX_PERMANENT,
@@ -17,7 +18,6 @@ from app.services.outbox import (
     build_final_funder_message,
     enqueue_email,
     list_dispatch_candidates,
-    process_outbox_row,
     reclaim_stale_processing,
 )
 from app.workers import recover_outbox, send_communication
@@ -69,10 +69,7 @@ async def _seed(db, *, org_id="org-1", app_id="app-1", tok_id="tok-1", digest: s
 
 @pytest.mark.asyncio
 async def test_recovery_after_commit_without_dispatch():
-    """API crash after commit / before dispatch: recovery processes pending.
-
-    Under dry-run SMTP, status becomes retryable_failed — not delivered.
-    """
+    """Recovery dry-runs pending once and parks; second recovery does not reprocess."""
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -98,18 +95,22 @@ async def test_recovery_after_commit_without_dispatch():
     out = recover_outbox()
     assert out["status"] == "ok"
     assert out["candidates"] >= 1
-    assert len(get_dry_run_outbox()) >= 1
+    assert len(get_dry_run_outbox()) == 1
 
     async with SessionLocal() as db:
         refreshed = await db.get(EmailOutbox, row.id)
         assert refreshed.status == OUTBOX_RETRYABLE
-        assert refreshed.status != OUTBOX_DELIVERED
+        assert refreshed.last_error == DRY_RUN_LAST_ERROR
         assert refreshed.delivered_at is None
+        assert refreshed.status != OUTBOX_DELIVERED
+
+    before = len(get_dry_run_outbox())
+    recover_outbox()
+    assert len(get_dry_run_outbox()) == before
 
 
 @pytest.mark.asyncio
 async def test_stale_processing_reclaimed_then_sent():
-    """Worker crash after claim leaves processing; stale reclaim → retryable → dry_run."""
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -183,7 +184,6 @@ async def test_provider_timeout_retryable():
 
 @pytest.mark.asyncio
 async def test_duplicate_celery_task_delivery():
-    """Duplicate tasks both observe dry_run under test SMTP; never already_delivered."""
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -208,25 +208,18 @@ async def test_duplicate_celery_task_delivery():
     r1 = send_communication({"outbox_id": row.id, "organisation_id": "org-1"})
     r2 = send_communication({"outbox_id": row.id, "organisation_id": "org-1"})
     assert r1["status"] == "dry_run"
-    # Second claim succeeds because dry_run stores retryable_failed, not delivered.
-    assert r2["status"] in ("dry_run", "not_claimable")
-    assert r2["status"] != "already_delivered"
-    assert r1["status"] != "delivered"
-    assert len(get_dry_run_outbox()) >= 1
+    assert r2["status"] == "already_dry_run"
+    assert len(get_dry_run_outbox()) == 1
 
     async with SessionLocal() as db:
         refreshed = await db.get(EmailOutbox, row.id)
+        assert refreshed.status == OUTBOX_RETRYABLE
+        assert refreshed.last_error == DRY_RUN_LAST_ERROR
         assert refreshed.status != OUTBOX_DELIVERED
 
 
 @pytest.mark.asyncio
 async def test_two_recovery_dispatchers_one_claim_path():
-    """Two sequential recoveries: first processes pending; second re-processes retryable.
-
-    Dry-run is not terminal delivery, so a second recovery may write another dry-run
-    entry. Assert neither marks the row delivered, and at least one dry-run occurred.
-    Concurrent claim on the same pending state is covered by claim_outbox_row tests.
-    """
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -252,11 +245,12 @@ async def test_two_recovery_dispatchers_one_claim_path():
     b = recover_outbox()
     assert a["status"] == "ok"
     assert b["status"] == "ok"
-    assert len(get_dry_run_outbox()) >= 1
+    assert len(get_dry_run_outbox()) == 1
 
     async with SessionLocal() as db:
         refreshed = await db.get(EmailOutbox, row.id)
         assert refreshed.status == OUTBOX_RETRYABLE
+        assert refreshed.last_error == DRY_RUN_LAST_ERROR
         assert refreshed.status != OUTBOX_DELIVERED
 
 

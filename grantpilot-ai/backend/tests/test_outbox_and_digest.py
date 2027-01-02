@@ -9,6 +9,7 @@ from app.models import Application, ApprovalToken, EmailOutbox, FundingOpportuni
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
 from app.services.notifications import communication_content_digest
 from app.services.outbox import (
+    DRY_RUN_LAST_ERROR,
     OUTBOX_DELIVERED,
     OUTBOX_PERMANENT,
     OUTBOX_PROCESSING,
@@ -91,7 +92,7 @@ async def _seed_approved_path(db, *, org_id="org-1", app_id="app-1", tok_id="tok
 
 @pytest.mark.asyncio
 async def test_outbox_idempotent_enqueue_and_dry_run_not_delivered():
-    """Enqueue is idempotent; dry_run is not provider acceptance (not delivered)."""
+    """Enqueue is idempotent; dry_run parks and is not provider acceptance."""
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
@@ -134,19 +135,18 @@ async def test_outbox_idempotent_enqueue_and_dry_run_not_delivered():
 
         refreshed = await db.get(EmailOutbox, row.id)
         assert refreshed.status == OUTBOX_RETRYABLE
-        assert refreshed.status != OUTBOX_DELIVERED
+        assert refreshed.last_error == DRY_RUN_LAST_ERROR
         assert refreshed.delivered_at is None
+        assert refreshed.status != OUTBOX_DELIVERED
 
-        # Dry-run leaves retryable — a second process is allowed and is also dry_run,
-        # not already_delivered (no provider acceptance occurred).
         r2 = await process_outbox_row(db, row.id)
         await db.commit()
-        assert r2["status"] == "dry_run"
+        assert r2["status"] == "already_dry_run"
+        assert len(get_dry_run_outbox()) == 1
 
 
 @pytest.mark.asyncio
 async def test_outbox_rejects_missing_approval():
-    """Outbox ID alone cannot bypass approval validation."""
     async with SessionLocal() as db:
         final = build_final_funder_message(
             to_email="funder@example.org",
