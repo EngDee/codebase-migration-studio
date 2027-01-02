@@ -1,6 +1,6 @@
 """F-03: tenant-bound composite FK adversarial tests (migration 20261231_0035).
 
-Requires PostgreSQL with migrations through current head (20261231_0035).
+Requires PostgreSQL with migrations through current head (20270102_0036).
 Uses GRANTPILOT_RLS_DATABASE_URL (app role) and optional GRANTPILOT_DATABASE_URL
 (superuser) for catalog checks.
 """
@@ -21,7 +21,7 @@ SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 WORKER_URL = os.getenv("GRANTPILOT_WORKER_DATABASE_URL", "")
 READY = APP_URL.startswith("postgresql")
 
-EXPECTED_ALEMBIC_HEAD = "20261231_0035"
+EXPECTED_ALEMBIC_HEAD = "20270102_0036"
 EXPECTED_CONSTRAINTS = (
     "fk_post_submission_incidents_app_org",
     "fk_post_submission_incidents_doc_org",
@@ -32,7 +32,7 @@ EXPECTED_CONSTRAINTS = (
 
 pytestmark = pytest.mark.skipif(
     not READY,
-    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through 0034)",
+    reason="Requires GRANTPILOT_RLS_DATABASE_URL (PostgreSQL with migrations through current head)",
 )
 
 
