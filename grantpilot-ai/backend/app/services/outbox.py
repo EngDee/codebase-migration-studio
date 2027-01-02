@@ -6,7 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Application, ApprovalToken, EmailOutbox
@@ -18,6 +18,12 @@ OUTBOX_PROCESSING = "processing"
 OUTBOX_DELIVERED = "delivered"
 OUTBOX_RETRYABLE = "retryable_failed"
 OUTBOX_PERMANENT = "permanently_failed"
+
+# Parked after SMTP dry-run: not provider acceptance. Excluded from recovery claim
+# so beat/recovery does not re-process indefinitely. Real transport failures use
+# other last_error values and remain recoverable. Clearing this marker (separate
+# authorised live-send path) is out of this task's scope — no new status/migration.
+DRY_RUN_LAST_ERROR = "dry_run_not_provider_accepted"
 
 MAX_ATTEMPTS = 5
 # Rows stuck in processing longer than this are reclaimed as retryable (worker crash).
@@ -94,14 +100,28 @@ async def enqueue_email(
     return row
 
 
+def _claimable_retryable_filter():
+    """Retryable rows except those parked after dry-run (not provider acceptance)."""
+    return or_(
+        EmailOutbox.last_error.is_(None),
+        EmailOutbox.last_error != DRY_RUN_LAST_ERROR,
+    )
+
+
 async def claim_outbox_row(db: AsyncSession, outbox_id: str) -> EmailOutbox | None:
-    """Atomically pending/retryable_failed → processing."""
+    """Atomically pending/retryable_failed → processing.
+
+    Does not claim rows parked with dry_run_not_provider_accepted.
+    """
     now = datetime.now(timezone.utc)
     upd = await db.execute(
         update(EmailOutbox)
         .where(
             EmailOutbox.id == outbox_id,
-            EmailOutbox.status.in_([OUTBOX_PENDING, OUTBOX_RETRYABLE]),
+            or_(
+                EmailOutbox.status == OUTBOX_PENDING,
+                (EmailOutbox.status == OUTBOX_RETRYABLE) & _claimable_retryable_filter(),
+            ),
         )
         .values(status=OUTBOX_PROCESSING, updated_at=now)
     )
@@ -138,11 +158,18 @@ async def list_dispatch_candidates(
 ) -> list[tuple[str, str]]:
     """Return (outbox_id, organisation_id) for pending/retryable rows.
 
-    Caller must use a session that can see candidate rows (worker role / SQLite).
+    Excludes rows parked after dry-run (last_error=dry_run_not_provider_accepted)
+    so recovery does not re-process them indefinitely. Caller must use a session
+    that can see candidate rows (worker role / SQLite).
     """
     result = await db.execute(
         select(EmailOutbox.id, EmailOutbox.organisation_id)
-        .where(EmailOutbox.status.in_([OUTBOX_PENDING, OUTBOX_RETRYABLE]))
+        .where(
+            or_(
+                EmailOutbox.status == OUTBOX_PENDING,
+                (EmailOutbox.status == OUTBOX_RETRYABLE) & _claimable_retryable_filter(),
+            )
+        )
         .order_by(EmailOutbox.created_at.asc())
         .limit(limit)
     )
@@ -243,6 +270,8 @@ async def process_outbox_row(
 
     dry_run must never be stored as delivered. Fully refused SMTP is permanent.
     Partial refusal is permanent with explicit detail (no silent overstatement).
+    Rows parked after dry-run are not re-claimed until a separate live-send path
+    clears the dry-run marker (out of scope here).
     """
     if expected_organisation_id:
         from app.db import set_tenant_guc
@@ -257,6 +286,17 @@ async def process_outbox_row(
                 "status": "already_delivered",
                 "outbox_id": outbox_id,
                 "message_id": current.message_id,
+            }
+        if (
+            current
+            and current.status == OUTBOX_RETRYABLE
+            and (current.last_error or "") == DRY_RUN_LAST_ERROR
+        ):
+            return {
+                "status": "already_dry_run",
+                "outbox_id": outbox_id,
+                "dry_run": True,
+                "detail": DRY_RUN_LAST_ERROR,
             }
         return {"status": "not_claimable", "outbox_id": outbox_id}
 
@@ -321,10 +361,10 @@ async def process_outbox_row(
     row.updated_at = datetime.now(timezone.utc)
     row.message_id = result.message_id
 
-    # Dry-run is not provider acceptance — leave retryable for a real send path.
+    # Dry-run is not provider acceptance — park as retryable with stable marker.
     if result.dry_run:
         row.status = OUTBOX_RETRYABLE
-        row.last_error = "dry_run_not_provider_accepted"
+        row.last_error = DRY_RUN_LAST_ERROR
         row.delivered_at = None
         await db.flush()
         return {
