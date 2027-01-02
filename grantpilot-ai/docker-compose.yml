@@ -92,7 +92,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: celery -A app.workers.celery_app worker -Q default,discovery,communications -c 2 -l INFO
+    # Must include document_scan — workers.py routes scan tasks there.
+    command: celery -A app.workers.celery_app worker -Q default,discovery,communications,document_scan -c 2 -l INFO
 
   beat:
     build:
