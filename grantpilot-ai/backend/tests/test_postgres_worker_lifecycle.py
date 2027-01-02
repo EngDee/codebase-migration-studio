@@ -1,11 +1,7 @@
 """PostgreSQL: Celery worker engine lifecycle across sequential tasks.
 
-Reproduces the production concern: each Celery task uses asyncio.run (a new
-event loop). Without disposing the worker async engine, asyncpg connections
-from a closed loop would be reused and fail.
-
-Simulates one Celery worker process by calling send_communication / recover_outbox
-sequentially in-process against grantpilot_worker.
+Dry-run is not provider acceptance: rows park as retryable with
+dry_run_not_provider_accepted and are excluded from further recovery claim.
 """
 from __future__ import annotations
 
@@ -19,7 +15,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
-from app.services.outbox import OUTBOX_DELIVERED, OUTBOX_PERMANENT, build_final_funder_message
+from app.services.outbox import (
+    DRY_RUN_LAST_ERROR,
+    OUTBOX_PERMANENT,
+    OUTBOX_RETRYABLE,
+    build_final_funder_message,
+)
 from app.workers import recover_outbox, send_communication
 
 APP_URL = os.getenv("GRANTPILOT_RLS_DATABASE_URL", "")
@@ -156,7 +157,7 @@ async def _seed_approved_outbox(seed_engine, *, org_id: str | None = None) -> di
 
 @pytest.mark.asyncio
 async def test_sequential_send_across_event_loops(seed_engine, monkeypatch):
-    """Ten sequential send_communication calls in one process (new loop each)."""
+    """Ten sequential send_communication calls; dry-run parks, second pass already_dry_run."""
     clear_dry_run_outbox()
     _configure_worker_env(monkeypatch)
 
@@ -168,34 +169,38 @@ async def test_sequential_send_across_event_loops(seed_engine, monkeypatch):
         result = send_communication(
             {"outbox_id": row["outbox_id"], "organisation_id": row["org_id"]}
         )
-        assert result["status"] in ("delivered", "dry_run"), result
+        assert result["status"] == "dry_run", result
 
     assert len(get_dry_run_outbox()) == 10
 
-    # Second pass: already delivered, no extra SMTP dry-runs
     for row in seeded_rows:
         result = send_communication(
             {"outbox_id": row["outbox_id"], "organisation_id": row["org_id"]}
         )
-        assert result["status"] == "already_delivered"
+        assert result["status"] == "already_dry_run", result
 
     assert len(get_dry_run_outbox()) == 10
 
     factory = _factory(seed_engine)
     async with factory() as session:
         for row in seeded_rows:
-            status = (
+            st = (
                 await session.execute(
-                    text("SELECT status FROM email_outbox WHERE id = :id"),
+                    text(
+                        "SELECT status, last_error, delivered_at FROM email_outbox "
+                        "WHERE id = :id"
+                    ),
                     {"id": row["outbox_id"]},
                 )
-            ).scalar()
-            assert status == OUTBOX_DELIVERED
+            ).one()
+            assert st[0] == OUTBOX_RETRYABLE
+            assert st[1] == DRY_RUN_LAST_ERROR
+            assert st[2] is None
 
 
 @pytest.mark.asyncio
 async def test_sequential_recovery_cycles(seed_engine, monkeypatch):
-    """Multiple recover_outbox cycles after sends in the same process."""
+    """Recovery processes pending once; parked dry-run is not selected again."""
     clear_dry_run_outbox()
     _configure_worker_env(monkeypatch)
 
@@ -211,7 +216,6 @@ async def test_sequential_recovery_cycles(seed_engine, monkeypatch):
 
     r2 = recover_outbox()
     assert r2["status"] == "ok"
-    # No additional deliveries
     assert len(get_dry_run_outbox()) == before
 
     r3 = recover_outbox()
@@ -221,18 +225,22 @@ async def test_sequential_recovery_cycles(seed_engine, monkeypatch):
     factory = _factory(seed_engine)
     async with factory() as session:
         for row in (a, b):
-            status = (
+            st = (
                 await session.execute(
-                    text("SELECT status FROM email_outbox WHERE id = :id"),
+                    text(
+                        "SELECT status, last_error, delivered_at FROM email_outbox "
+                        "WHERE id = :id"
+                    ),
                     {"id": row["outbox_id"]},
                 )
-            ).scalar()
-            assert status == OUTBOX_DELIVERED
+            ).one()
+            assert st[0] == OUTBOX_RETRYABLE
+            assert st[1] == DRY_RUN_LAST_ERROR
+            assert st[2] is None
 
 
 @pytest.mark.asyncio
 async def test_mixed_send_and_recovery_same_process(seed_engine, monkeypatch):
-    """Send, then recovery, then more sends — single process, many loops."""
     clear_dry_run_outbox()
     _configure_worker_env(monkeypatch)
 
@@ -240,7 +248,7 @@ async def test_mixed_send_and_recovery_same_process(seed_engine, monkeypatch):
     r = send_communication(
         {"outbox_id": first["outbox_id"], "organisation_id": first["org_id"]}
     )
-    assert r["status"] in ("delivered", "dry_run")
+    assert r["status"] == "dry_run"
 
     pending = await _seed_approved_outbox(seed_engine)
     out = recover_outbox()
@@ -250,23 +258,25 @@ async def test_mixed_send_and_recovery_same_process(seed_engine, monkeypatch):
     async with factory() as session:
         st = (
             await session.execute(
-                text("SELECT status FROM email_outbox WHERE id = :id"),
+                text(
+                    "SELECT status, last_error FROM email_outbox WHERE id = :id"
+                ),
                 {"id": pending["outbox_id"]},
             )
-        ).scalar()
-        assert st == OUTBOX_DELIVERED
+        ).one()
+        assert st[0] == OUTBOX_RETRYABLE
+        assert st[1] == DRY_RUN_LAST_ERROR
 
     more = [await _seed_approved_outbox(seed_engine) for _ in range(3)]
     for row in more:
         result = send_communication(
             {"outbox_id": row["outbox_id"], "organisation_id": row["org_id"]}
         )
-        assert result["status"] in ("delivered", "dry_run")
+        assert result["status"] == "dry_run"
 
 
 @pytest.mark.asyncio
 async def test_failed_task_does_not_hang_connections(seed_engine, monkeypatch):
-    """Permanent failure then a successful task — no hung connections/transactions."""
     clear_dry_run_outbox()
     _configure_worker_env(monkeypatch)
 
@@ -281,10 +291,9 @@ async def test_failed_task_does_not_hang_connections(seed_engine, monkeypatch):
     ok = send_communication(
         {"outbox_id": good["outbox_id"], "organisation_id": good["org_id"]}
     )
-    assert ok["status"] in ("delivered", "dry_run")
+    assert ok["status"] == "dry_run"
     assert len(get_dry_run_outbox()) == 1
 
-    # Cache cleared after dispose
     from app import db as dbmod
 
     assert dbmod._worker_session_factory is None
@@ -293,7 +302,6 @@ async def test_failed_task_does_not_hang_connections(seed_engine, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_worker_engine_disposed_between_tasks(seed_engine, monkeypatch):
-    """After each task, distinct worker engine cache is empty (Option B)."""
     clear_dry_run_outbox()
     _configure_worker_env(monkeypatch)
     from app import db as dbmod
@@ -312,7 +320,6 @@ async def test_worker_engine_disposed_between_tasks(seed_engine, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_roles_remain_separated_after_lifecycle(seed_engine, monkeypatch):
-    """App vs worker DSNs stay distinct; neither is superuser/BYPASSRLS."""
     _configure_worker_env(monkeypatch)
     assert APP_URL != WORKER_URL
     assert "grantpilot_worker" in WORKER_URL

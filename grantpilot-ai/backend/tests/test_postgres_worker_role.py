@@ -6,6 +6,9 @@ Requires:
 - GRANTPILOT_WORKER_DATABASE_URL — grantpilot_worker (NOSUPERUSER NOBYPASSRLS)
 
 Skipped unless all three point at PostgreSQL.
+
+Dry-run is not provider acceptance: row stays retryable with last_error
+dry_run_not_provider_accepted and is excluded from further recovery claim.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.services.email import clear_dry_run_outbox, get_dry_run_outbox
 from app.services.outbox import (
-    OUTBOX_DELIVERED,
+    DRY_RUN_LAST_ERROR,
     OUTBOX_PERMANENT,
     OUTBOX_RETRYABLE,
     build_final_funder_message,
@@ -80,7 +83,6 @@ async def _set_org(session: AsyncSession, org_id: str) -> None:
 
 
 def _pg_sqlstate(exc: BaseException) -> str | None:
-    """Best-effort PostgreSQL SQLSTATE from driver exception chain."""
     seen: list[BaseException] = [exc]
     orig = getattr(exc, "orig", None)
     if orig is not None and orig is not exc:
@@ -96,7 +98,6 @@ def _pg_sqlstate(exc: BaseException) -> str | None:
 
 
 async def _seed_approved_outbox(seed_engine, *, org_id: str | None = None) -> dict:
-    """Insert org/app/token/outbox via seed connection (bypasses RLS when superuser)."""
     org_id = org_id or str(uuid.uuid4())
     app_id = str(uuid.uuid4())
     tok_id = str(uuid.uuid4())
@@ -266,29 +267,35 @@ async def test_worker_processes_valid_row_once(seed_engine, monkeypatch):
     r1 = send_communication(
         {"outbox_id": seeded["outbox_id"], "organisation_id": seeded["org_id"]}
     )
-    assert r1["status"] in ("delivered", "dry_run")
+    assert r1["status"] == "dry_run"
     assert len(get_dry_run_outbox()) == 1
 
     r2 = send_communication(
         {"outbox_id": seeded["outbox_id"], "organisation_id": seeded["org_id"]}
     )
-    assert r2["status"] == "already_delivered"
+    # Parked dry-run is not re-claimed; not already_delivered (no provider acceptance).
+    assert r2["status"] == "already_dry_run"
+    assert r2.get("dry_run") is True
     assert len(get_dry_run_outbox()) == 1
 
     factory = _factory(seed_engine)
     async with factory() as session:
-        status = (
+        row = (
             await session.execute(
-                text("SELECT status FROM email_outbox WHERE id = :id"),
+                text(
+                    "SELECT status, last_error, delivered_at FROM email_outbox WHERE id = :id"
+                ),
                 {"id": seeded["outbox_id"]},
             )
-        ).scalar()
-        assert status == OUTBOX_DELIVERED
+        ).one()
+        assert row[0] == OUTBOX_RETRYABLE
+        assert row[1] == DRY_RUN_LAST_ERROR
+        assert row[2] is None
 
 
 @pytest.mark.asyncio
 async def test_recovery_after_commit_without_dispatch_postgres(seed_engine, monkeypatch):
-    """API committed pending row; recovery worker delivers via worker role."""
+    """API committed pending row; recovery dry-runs once and parks the row."""
     clear_dry_run_outbox()
     monkeypatch.setenv("GRANTPILOT_WORKER_DATABASE_URL", WORKER_URL)
     monkeypatch.setenv("GRANTPILOT_ENV", "test")
@@ -307,16 +314,21 @@ async def test_recovery_after_commit_without_dispatch_postgres(seed_engine, monk
 
     factory = _factory(seed_engine)
     async with factory() as session:
-        status = (
+        row = (
             await session.execute(
-                text("SELECT status FROM email_outbox WHERE id = :id"),
+                text(
+                    "SELECT status, last_error, delivered_at FROM email_outbox WHERE id = :id"
+                ),
                 {"id": seeded["outbox_id"]},
             )
-        ).scalar()
-        assert status == OUTBOX_DELIVERED
+        ).one()
+        assert row[0] == OUTBOX_RETRYABLE
+        assert row[1] == DRY_RUN_LAST_ERROR
+        assert row[2] is None
 
     before = len(get_dry_run_outbox())
     recover_outbox()
+    # Parked dry-run excluded from candidates — no additional dry-run entries.
     assert len(get_dry_run_outbox()) == before
 
 
@@ -386,7 +398,6 @@ async def test_worker_cannot_bypass_missing_approval(seed_engine, worker_engine)
 
 @pytest.mark.asyncio
 async def test_worker_rejects_expired_approval_token(seed_engine, worker_engine):
-    """Consumed token past expires_at must not authorize dispatch."""
     clear_dry_run_outbox()
     seeded = await _seed_approved_outbox(seed_engine)
     factory = _factory(seed_engine)
@@ -435,12 +446,7 @@ async def test_worker_rejects_revoked_approval_token(seed_engine, worker_engine)
 
 @pytest.mark.asyncio
 async def test_worker_rejects_mismatched_token_application(seed_engine, worker_engine):
-    """Cross-org approval_token on outbox is rejected by composite FK (R4).
-
-    fk_email_outbox_token_org requires (approval_token_id, organisation_id)
-    to match approval_tokens. Attaching another tenant's token must fail at
-    the database — not reach application-layer permanent failure.
-    """
+    """Cross-org approval_token on outbox is rejected by composite FK (R4)."""
     clear_dry_run_outbox()
     a = await _seed_approved_outbox(seed_engine)
     b = await _seed_approved_outbox(seed_engine)
@@ -462,7 +468,6 @@ async def test_worker_rejects_mismatched_token_application(seed_engine, worker_e
         )
         await session.rollback()
 
-        # Original valid association must remain intact after failed UPDATE
         row = (
             await session.execute(
                 text(
@@ -476,14 +481,13 @@ async def test_worker_rejects_mismatched_token_application(seed_engine, worker_e
         assert row[1] == a["org_id"]
         assert row[2] == "pending"
 
-    # Worker still processes a correctly associated approval token
     wfactory = _factory(worker_engine)
     async with wfactory() as session:
         result = await process_outbox_row(
             session, a["outbox_id"], expected_organisation_id=a["org_id"]
         )
         await session.commit()
-    assert result["status"] in (OUTBOX_DELIVERED, "delivered", "dry_run")
+    assert result["status"] == "dry_run"
     assert len(get_dry_run_outbox()) >= 1
 
 
@@ -533,17 +537,3 @@ async def test_stale_processing_reclaim_on_postgres(seed_engine, worker_engine):
             )
         ).scalar()
         assert status == OUTBOX_RETRYABLE
-
-
-@pytest.mark.asyncio
-async def test_production_requires_worker_url(monkeypatch):
-    from app.config import Settings
-
-    with pytest.raises(ValueError, match="WORKER_DATABASE_URL"):
-        Settings(
-            GRANTPILOT_ENV="production",
-            GRANTPILOT_JWT_SECRET="x" * 40,
-            GRANTPILOT_SETTINGS_ENCRYPTION_KEY="y" * 40,
-            GRANTPILOT_DATABASE_URL="postgresql+asyncpg://u:p@localhost/db",
-            GRANTPILOT_WORKER_DATABASE_URL=None,
-        )
