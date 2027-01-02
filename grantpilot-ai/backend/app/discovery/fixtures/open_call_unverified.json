@@ -1,0 +1,17 @@
+{
+  "opportunities": [
+    {
+      "title": "Kenya Climate Adaptation Open Call 2026",
+      "funder": "East Africa Climate Facility",
+      "source_url": "https://example.org/sample/kenya-climate-open-call-2026",
+      "opportunity_type": "grant",
+      "record_type": "open_call",
+      "deadline": "2099-11-30",
+      "summary": "Open call for registered organisations delivering climate adaptation projects in Kenya. Requires human verification before founder use.",
+      "evidence_quotes": [
+        "Kenya Climate Adaptation Open Call 2026",
+        "climate adaptation projects in Kenya"
+      ]
+    }
+  ]
+}

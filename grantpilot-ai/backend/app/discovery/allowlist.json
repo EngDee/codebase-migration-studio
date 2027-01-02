@@ -1,0 +1,86 @@
+{
+  "version": 3,
+  "description": "Only these hosts/path prefixes may be fetched for live discovery. Opportunities remain unverified until human review.",
+  "sources": [
+    {
+      "id": "example-org-sample",
+      "name": "Example.org sample paths (fixtures/dev)",
+      "host": "example.org",
+      "path_prefix": "/sample/",
+      "enabled": true,
+      "region": "test"
+    },
+    {
+      "id": "fixture-local",
+      "name": "Local fixture scheme",
+      "host": "fixtures.grantpilot.local",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "test"
+    },
+    {
+      "id": "grants-gov-api",
+      "name": "Grants.gov Search2 API",
+      "host": "api.grants.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    },
+    {
+      "id": "grants-gov",
+      "name": "US Grants.gov",
+      "host": "www.grants.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    },
+    {
+      "id": "grants-gov-apex",
+      "name": "US Grants.gov (apex)",
+      "host": "grants.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    },
+    {
+      "id": "ec-europa",
+      "name": "European Commission",
+      "host": "ec.europa.eu",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "europe"
+    },
+    {
+      "id": "worldbank",
+      "name": "World Bank",
+      "host": "www.worldbank.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "global"
+    },
+    {
+      "id": "afdb",
+      "name": "African Development Bank",
+      "host": "www.afdb.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "africa"
+    },
+    {
+      "id": "undp",
+      "name": "UNDP",
+      "host": "www.undp.org",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "global"
+    },
+    {
+      "id": "usaid",
+      "name": "USAID",
+      "host": "www.usaid.gov",
+      "path_prefix": "/",
+      "enabled": true,
+      "region": "americas"
+    }
+  ]
+}

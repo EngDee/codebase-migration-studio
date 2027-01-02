@@ -1,0 +1,25 @@
+{
+  "opportunities": [
+    {
+      "title": "[SAMPLE] Coastal Resilience Micro-Grant",
+      "funder": "Sample Ocean Trust (fixture)",
+      "source_url": "https://example.org/sample/coastal-resilience",
+      "opportunity_type": "grant",
+      "deadline": "2099-12-31",
+      "summary": "Fixture record only. Stated focus: coastal adaptation projects. Not a real open call.",
+      "evidence_quotes": [
+        "Coastal Resilience Micro-Grant",
+        "coastal adaptation projects"
+      ]
+    },
+    {
+      "title": "[SAMPLE] Youth Enterprise Prize",
+      "funder": "Sample Youth Fund (fixture)",
+      "source_url": "https://example.org/sample/youth-prize",
+      "opportunity_type": "prize",
+      "deadline": null,
+      "summary": "Fixture prize (not a grant). Deadline not stated in source.",
+      "evidence_quotes": ["Youth Enterprise Prize"]
+    }
+  ]
+}
