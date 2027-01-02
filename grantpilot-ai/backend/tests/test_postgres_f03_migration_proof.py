@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, text
 SUPER_URL = os.getenv("GRANTPILOT_DATABASE_URL", "")
 READY = SUPER_URL.startswith("postgresql")
 
-EXPECTED_HEAD = "20261231_0035"
+EXPECTED_HEAD = "20270102_0036"
 EXPECTED_FK_NAMES = (
     "fk_post_submission_incidents_app_org",
     "fk_post_submission_incidents_doc_org",
